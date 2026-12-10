@@ -1,0 +1,63 @@
+{
+  "name": "db-tools",
+  "productName": "AI DB Tools",
+  "version": "0.1.0",
+  "description": "AI 驱动的数据库管理工具（macOS）",
+  "main": "./out/main/index.js",
+  "private": true,
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "test": "vitest run",
+    "dist": "electron-vite build && electron-builder --mac",
+    "dist:dir": "electron-vite build && electron-builder --mac --dir",
+    "postinstall": "install-electron",
+    "test:e2e": "electron-vite build && node e2e/smoke.mjs",
+    "sample:sqlite": "node scripts/make-sample-sqlite.mjs",
+    "sample:seed": "node scripts/seed-samples.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.337",
+    "@anthropic-ai/sdk": "1.19.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "ioredis": "6.1.1",
+    "mysql2": "3.26.5",
+    "pg": "8.23.1",
+    "undici": "8.14.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@codemirror/autocomplete": "6.20.4",
+    "@codemirror/lang-json": "6.0.2",
+    "@codemirror/lang-sql": "6.10.0",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.2",
+    "@tanstack/react-virtual": "3.14.33",
+    "@types/node": "26.6.11",
+    "@types/pg": "8.23.1",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@uiw/react-codemirror": "4.25.14",
+    "@vitejs/plugin-react": "6.3.1",
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0",
+    "electron-vite": "6.0.0",
+    "lucide-react": "1.89.0",
+    "playwright": "1.65.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-markdown": "10.1.0",
+    "remark-gfm": "4.0.1",
+    "sql-formatter": "15.10.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.2",
+    "vitest": "5.1.2",
+    "zustand": "5.1.0"
+  },
+  "allowScripts": {
+    "electron-winstaller": false
+  }
+}

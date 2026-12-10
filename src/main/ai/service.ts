@@ -1,0 +1,563 @@
+import Anthropic from '@anthropic-ai/sdk'
+import { createHash } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { AiChatRequest, AiContext, AiEvent, AiInlineEvent, AiInlineRequest, AiUsage, DbType } from '@shared/types'
+import { stripCodeFence } from '@shared/sql'
+import type { ConnectionManager } from '../db/manager'
+import { errorMessage } from '../db/driver'
+import { type AcpLaunch, AcpSession } from './agent-acp'
+import { runClaudeAgentInline, runClaudeAgentTurn } from './agent-claude'
+import { runCodexTurn } from './agent-codex'
+import { type AiConfig, createClient, describeAiError } from './client'
+import { contextBlock, schemaBlock } from './context'
+import { AgentError, type AgentTurnResult, type ChatEmit, type DistributiveOmit } from './events'
+import { childEnv, findExecutable } from './executables'
+import type { ConversationStore } from './history'
+import { CHAT_SYSTEM_PROMPT, INLINE_SYSTEM_PROMPT, agentPreamble } from './prompts'
+import { SESSION_MCP_NAME, SessionMcp, type SessionMcpEndpoint } from '../mcp/session'
+import { DB_TOOL_DESCRIPTIONS, DB_TOOL_JSON_SCHEMAS, DB_TOOL_NAMES, type ToolTarget, runDbTool } from './tools'
+
+type BetaMessage = Anthropic.Beta.Messages.BetaMessage
+type BetaMessageParam = Anthropic.Beta.Messages.BetaMessageParam
+type BetaTool = Anthropic.Beta.Messages.BetaTool
+type BetaToolUseBlock = Anthropic.Beta.Messages.BetaToolUseBlock
+type BetaToolResultBlockParam = Anthropic.Beta.Messages.BetaToolResultBlockParam
+type BetaContentBlockParam = Anthropic.Beta.Messages.BetaContentBlockParam
+
+/** 一轮对话中最多的工具调用回合数 */
+const MAX_TOOL_ROUNDS = 15
+
+function toolDefinitions(eagerStreaming: boolean): BetaTool[] {
+  // 工具参数都很小；只有直连官方 API 时才开启 eager_input_streaming（部分网关不认这个字段）
+  const eager = eagerStreaming ? { eager_input_streaming: true } : {}
+  return DB_TOOL_NAMES.map((name) => ({
+    name,
+    description: DB_TOOL_DESCRIPTIONS[name],
+    input_schema: DB_TOOL_JSON_SCHEMAS[name],
+    ...eager
+  }))
+}
+
+interface Conversation {
+  /** 产生这段历史的后端；切换后端后旧历史不能沿用 */
+  backend?: string
+  messages: BetaMessageParam[]
+  /** Agent 后端的会话标识，用于续接上下文 */
+  agentSessionId?: string
+  /** Codex / Antigravity：这个对话专用的内部 MCP 入口 */
+  mcp?: SessionMcpEndpoint
+  /** Antigravity：常驻的 ACP 会话进程，以及创建它时的启动参数签名 */
+  acp?: AcpSession
+  acpKey?: string
+  /** 上次发送给模型的结构快照：`连接::库::内容哈希` */
+  schemaKey?: string
+  abort?: AbortController
+  busy: boolean
+  /** 从本机记录恢复、还没有成功跑过一轮 */
+  restored?: boolean
+  /** 记录已被用户删除，不要再写回磁盘 */
+  deleted?: boolean
+}
+
+export interface AiServiceDeps {
+  getConfig(): AiConfig
+  manager: ConnectionManager
+  connectionName(id: string): string | undefined
+  emit(event: AiEvent): void
+  emitInline(event: AiInlineEvent): void
+  /** Agent 后端的工作目录（会话记录保存在这里对应的位置）；默认用临时目录 */
+  agentWorkdir?: string
+  /** 本机对话记录；提供后，模型侧的上下文会随记录保存，重启后可以接着聊 */
+  history?: ConversationStore
+}
+
+function backendKey(cfg: AiConfig): string {
+  return cfg.backend === 'agent' ? `agent:${cfg.agentKind}` : 'api'
+}
+
+function targetOf(ctx: AiContext): ToolTarget {
+  return { connectionId: ctx.connectionId, database: ctx.database }
+}
+
+export class AiService {
+  private conversations = new Map<string, Conversation>()
+  private approvals = new Map<string, (approved: boolean) => void>()
+  private inlineAborts = new Map<string, AbortController>()
+  private versions = new Map<string, string>()
+
+  private sessionMcp: SessionMcp
+
+  constructor(private readonly deps: AiServiceDeps) {
+    this.sessionMcp = new SessionMcp(deps.manager)
+  }
+
+  /** 释放一个对话占用的 agent 进程和 MCP 入口 */
+  private release(conv: Conversation): void {
+    conv.acp?.dispose()
+    conv.mcp?.dispose()
+    conv.acp = undefined
+    conv.acpKey = undefined
+    conv.mcp = undefined
+    conv.agentSessionId = undefined
+  }
+
+  /** 退出应用前调用：结束所有 agent 进程并关闭内部 MCP 服务 */
+  async dispose(): Promise<void> {
+    for (const conv of this.conversations.values()) {
+      conv.abort?.abort()
+      this.release(conv)
+    }
+    for (const abort of this.inlineAborts.values()) abort.abort()
+    await this.sessionMcp.stop()
+  }
+
+  private conversation(id: string): Conversation {
+    let c = this.conversations.get(id)
+    if (!c) {
+      c = { messages: [], busy: false }
+      const saved = this.deps.history?.loadModel(id)
+      if (saved) {
+        c.backend = saved.backend
+        c.messages = saved.messages as BetaMessageParam[]
+        c.agentSessionId = saved.agentSessionId
+        c.schemaKey = saved.schemaKey
+        c.restored = true
+      }
+      this.conversations.set(id, c)
+    }
+    return c
+  }
+
+  /** 把模型侧的上下文写入本机记录 */
+  private persist(id: string, conv: Conversation): void {
+    if (conv.deleted || !this.deps.history) return
+    // Antigravity 的上下文在常驻进程里，进程结束后无法续接，不保存会话标识
+    const resumable = conv.backend !== 'agent:agy'
+    try {
+      this.deps.history.saveModel(id, {
+        backend: conv.backend,
+        messages: conv.messages,
+        agentSessionId: resumable ? conv.agentSessionId : undefined,
+        schemaKey: resumable ? conv.schemaKey : undefined
+      })
+    } catch {
+      // 写盘失败不影响当前对话
+    }
+  }
+
+  /** 删除一个对话：结束它占用的资源，并删掉本机记录 */
+  forget(conversationId: string): void {
+    const conv = this.conversations.get(conversationId)
+    if (conv) conv.deleted = true
+    this.reset(conversationId)
+    this.deps.history?.remove(conversationId)
+  }
+
+  reset(conversationId: string): void {
+    const conv = this.conversations.get(conversationId)
+    if (conv) {
+      conv.abort?.abort()
+      this.release(conv)
+    }
+    this.conversations.delete(conversationId)
+  }
+
+  stop(conversationId: string): void {
+    this.conversations.get(conversationId)?.abort?.abort()
+  }
+
+  approve(toolUseId: string, approved: boolean): void {
+    this.approvals.get(toolUseId)?.(approved)
+    this.approvals.delete(toolUseId)
+  }
+
+  private async serverVersion(connectionId: string): Promise<string | undefined> {
+    if (!this.versions.has(connectionId)) {
+      try {
+        this.versions.set(connectionId, await this.deps.manager.driver(connectionId).serverVersion())
+      } catch {
+        return undefined
+      }
+    }
+    return this.versions.get(connectionId)
+  }
+
+  private dialectOf(ctx: AiContext): DbType | undefined {
+    return ctx.connectionId ? this.deps.manager.driver(ctx.connectionId).type : undefined
+  }
+
+  /** 组装用户消息：上下文 +（库变化时）表结构 + 用户输入 */
+  private async buildUserText(conv: Conversation | undefined, ctx: AiContext, text: string): Promise<string> {
+    // 先取版本：MySQL 协议的连接在这一步识别实际引擎（Doris / SelectDB），之后的方言才准确
+    const serverVersion = ctx.connectionId ? await this.serverVersion(ctx.connectionId) : undefined
+    const dialect = this.dialectOf(ctx)
+    const parts: string[] = []
+    parts.push(
+      contextBlock({
+        ctx,
+        dialect,
+        connectionName: ctx.connectionId ? this.deps.connectionName(ctx.connectionId) : undefined,
+        serverVersion
+      })
+    )
+    if (ctx.connectionId && dialect) {
+      const database = ctx.database || this.deps.manager.defaultDatabase(ctx.connectionId)
+      if (database) {
+        try {
+          const snap = await this.deps.manager.schemaSnapshot(ctx.connectionId, database)
+          const block = schemaBlock(snap, dialect)
+          const key = `${ctx.connectionId}::${database}::${createHash('sha1').update(block).digest('hex')}`
+          if (!conv || conv.schemaKey !== key) {
+            parts.push(block)
+            if (conv) conv.schemaKey = key
+          }
+        } catch (e) {
+          parts.push(`（读取表结构失败：${errorMessage(e)}）`)
+        }
+      }
+    }
+    parts.push(text)
+    return parts.join('\n\n')
+  }
+
+  async chat(req: AiChatRequest): Promise<void> {
+    const conv = this.conversation(req.conversationId)
+    const emit: ChatEmit = (e) => this.deps.emit({ ...e, conversationId: req.conversationId } as AiEvent)
+    if (conv.busy) {
+      emit({ type: 'error', message: '上一条消息还在处理中，请稍候或先停止' })
+      return
+    }
+    conv.busy = true
+    const abort = new AbortController()
+    conv.abort = abort
+    const cfg = this.deps.getConfig()
+    const backend = backendKey(cfg)
+    if (conv.backend !== backend) {
+      // 两种后端的历史格式不通用，切换后从新会话开始
+      conv.backend = backend
+      conv.messages = []
+      conv.schemaKey = undefined
+      this.release(conv)
+    }
+    try {
+      if (cfg.backend === 'agent') {
+        await this.runAgent(conv, req, cfg, abort, emit)
+      } else {
+        const bundle = createClient(cfg)
+        const userText = await this.buildUserText(conv, req.context, req.text)
+        conv.messages.push({ role: 'user', content: userText })
+        await this.runLoop(conv, req.context, cfg, bundle, abort, emit)
+      }
+    } catch (e) {
+      if (abort.signal.aborted || e instanceof Anthropic.APIUserAbortError) emit({ type: 'done', stopReason: 'aborted' })
+      else emit({ type: 'error', message: describeAiError(e, cfg.model) })
+    } finally {
+      conv.busy = false
+      conv.abort = undefined
+      this.persist(req.conversationId, conv)
+    }
+  }
+
+  // ---------------- Agent 后端 ----------------
+
+  private agentWorkdir(): string {
+    return this.deps.agentWorkdir ?? join(tmpdir(), 'ai-db-tools-agent')
+  }
+
+  private acpLaunch(cfg: AiConfig, mcp: SessionMcpEndpoint | undefined): AcpLaunch {
+    const custom = cfg.agents.agy.path.trim()
+    const command = findExecutable('agy', custom)
+    if (!command) {
+      throw new AgentError(
+        custom
+          ? `找不到 Antigravity 可执行文件：${custom}，请在「设置 → AI」中检查路径`
+          : '没有找到 Antigravity（agy）：请先安装并登录（运行一次 agy），或在「设置 → AI」中填写 agy 可执行文件的路径'
+      )
+    }
+    return {
+      label: 'Antigravity',
+      command,
+      args: ['acp', '--sandbox'],
+      env: childEnv(cfg.proxy),
+      cwd: this.agentWorkdir(),
+      loginHint: 'Antigravity 还没有登录或登录已过期：请在终端运行 agy 完成登录',
+      mcp: mcp ? { name: SESSION_MCP_NAME, url: mcp.url, token: mcp.token } : undefined,
+      model: cfg.agents.agy.model.trim() || undefined
+    }
+  }
+
+  private async runAgent(conv: Conversation, req: AiChatRequest, cfg: AiConfig, abort: AbortController, emit: ChatEmit): Promise<void> {
+    const kind = cfg.agentKind
+    // Antigravity 的上下文在常驻进程里；进程没了或启动参数变了，就从新会话开始
+    if (kind === 'agy' && conv.acp) {
+      const key = JSON.stringify([cfg.agents.agy, cfg.proxy])
+      if (!conv.acp.alive || conv.acpKey !== key) {
+        conv.acp.dispose()
+        conv.acp = undefined
+        conv.agentSessionId = undefined
+        conv.schemaKey = undefined
+      }
+    }
+    const userText = await this.buildUserText(conv, req.context, req.text)
+    let result: AgentTurnResult
+    let unbind: (() => void) | undefined
+    try {
+      if (kind === 'claude') {
+        result = await runClaudeAgentTurn({
+          cfg,
+          system: CHAT_SYSTEM_PROMPT,
+          userText,
+          resume: conv.agentSessionId,
+          cwd: this.agentWorkdir(),
+          abort,
+          manager: this.deps.manager,
+          target: targetOf(req.context),
+          emit,
+          waitForApproval: (id) => this.waitForApproval(id, abort)
+        })
+      } else {
+        const mcp = (conv.mcp ??= await this.sessionMcp.open())
+        unbind = mcp.bind({
+          target: targetOf(req.context),
+          emit,
+          confirmReadonly: cfg.confirmReadonly,
+          waitForApproval: (id) => this.waitForApproval(id, abort)
+        })
+        const prompt = conv.agentSessionId ? userText : `${agentPreamble(CHAT_SYSTEM_PROMPT, SESSION_MCP_NAME)}\n\n${userText}`
+        if (kind === 'codex') {
+          result = await runCodexTurn({
+            cfg,
+            prompt,
+            resume: conv.agentSessionId,
+            cwd: this.agentWorkdir(),
+            abort,
+            mcp: { name: SESSION_MCP_NAME, url: mcp.url, token: mcp.token },
+            emit
+          })
+        } else {
+          if (!conv.acp) {
+            conv.acp = await AcpSession.start(this.acpLaunch(cfg, mcp))
+            conv.acpKey = JSON.stringify([cfg.agents.agy, cfg.proxy])
+          }
+          if (abort.signal.aborted) throw new AgentError('已停止')
+          result = await conv.acp.prompt(prompt, emit, abort)
+        }
+      }
+    } catch (e) {
+      // 会话没有建立起来时，下一轮需要重新附带设定和表结构
+      if (!conv.agentSessionId) {
+        conv.schemaKey = undefined
+        conv.acp?.dispose()
+        conv.acp = undefined
+      } else if (conv.restored && !abort.signal.aborted) {
+        // 从本机记录恢复的会话续接失败（例如 agent 自己的会话文件已被清理）：下一轮从新会话开始
+        conv.agentSessionId = undefined
+        conv.schemaKey = undefined
+      }
+      throw e
+    } finally {
+      unbind?.()
+    }
+    if (result.sessionId) conv.agentSessionId = result.sessionId
+    conv.restored = false
+    emit({ type: 'done', stopReason: result.stopReason, usage: result.usage })
+  }
+
+  /** 用 agent 做不带工具的一次性生成，返回完整文本 */
+  private async agentInline(cfg: AiConfig, userText: string, abort: AbortController, onDelta: (text: string) => void): Promise<string> {
+    const cwd = this.agentWorkdir()
+    if (cfg.agentKind === 'claude') {
+      return runClaudeAgentInline({ cfg, system: INLINE_SYSTEM_PROMPT, userText, cwd, abort, onDelta })
+    }
+    const prompt = `${agentPreamble(INLINE_SYSTEM_PROMPT, null)}\n\n${userText}`
+    let out = ''
+    const emit: ChatEmit = (e) => {
+      if (e.type !== 'text_delta') return
+      out += e.text
+      onDelta(e.text)
+    }
+    if (cfg.agentKind === 'codex') {
+      await runCodexTurn({ cfg, prompt, cwd, abort, ephemeral: true, emit })
+      return out
+    }
+    const session = await AcpSession.start(this.acpLaunch(cfg, undefined))
+    try {
+      await session.prompt(prompt, emit, abort)
+      return out
+    } finally {
+      session.dispose()
+    }
+  }
+
+  // ---------------- API 后端（带工具的流式循环） ----------------
+
+  private async runLoop(
+    conv: Conversation,
+    ctx: AiContext,
+    cfg: AiConfig,
+    bundle: ReturnType<typeof createClient>,
+    abort: AbortController,
+    emit: ChatEmit
+  ): Promise<void> {
+    const tools = toolDefinitions(bundle.official)
+    const usage: AiUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 }
+    let retries = 0
+
+    for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+      let message: BetaMessage
+      try {
+        const stream = bundle.client.beta.messages.stream(
+          {
+            model: cfg.model,
+            max_tokens: 64000,
+            system: CHAT_SYSTEM_PROMPT,
+            tools,
+            messages: conv.messages,
+            thinking: { type: 'adaptive', display: 'summarized' },
+            output_config: { effort: cfg.effort },
+            cache_control: { type: 'ephemeral' },
+            ...bundle.extraParams
+          },
+          { signal: abort.signal }
+        )
+        for await (const event of stream) {
+          if (event.type === 'content_block_start') {
+            const t = event.content_block.type
+            if (t === 'text' || t === 'thinking') emit({ type: 'block_start', blockType: t })
+          } else if (event.type === 'content_block_delta') {
+            if (event.delta.type === 'text_delta') emit({ type: 'text_delta', text: event.delta.text })
+            else if (event.delta.type === 'thinking_delta') emit({ type: 'thinking_delta', text: event.delta.thinking })
+          }
+        }
+        message = await stream.finalMessage()
+        retries = 0
+      } catch (e) {
+        // API 错误与用户中止直接抛出；工具参数无法解析或连接中断时重发本轮（最多 2 次）
+        if (e instanceof Anthropic.APIError || e instanceof Anthropic.APIUserAbortError || abort.signal.aborted || retries >= 2) throw e
+        retries++
+        continue
+      }
+
+      usage.inputTokens += message.usage.input_tokens + (message.usage.cache_read_input_tokens ?? 0) + (message.usage.cache_creation_input_tokens ?? 0)
+      usage.outputTokens += message.usage.output_tokens
+      usage.cacheReadTokens += message.usage.cache_read_input_tokens ?? 0
+
+      // 完整追加模型输出（含 thinking 块），保持对话历史只追加不修改
+      conv.messages.push({ role: 'assistant', content: message.content as BetaContentBlockParam[] })
+      const toolUses = message.content.filter((b): b is BetaToolUseBlock => b.type === 'tool_use')
+
+      if (message.stop_reason === 'refusal') {
+        this.answerToolUses(conv, toolUses, '模型拒绝了这次请求')
+        emit({ type: 'error', message: '模型拒绝回答这个请求（安全策略）。可以换个说法再试。' })
+        return
+      }
+      if (toolUses.length === 0) {
+        emit({ type: 'done', stopReason: message.stop_reason, usage })
+        return
+      }
+      if (message.stop_reason === 'max_tokens') {
+        // 工具参数可能被截断，不执行
+        this.answerToolUses(conv, toolUses, '输出达到长度上限，工具参数可能不完整，未执行')
+        emit({ type: 'error', message: '回答过长被截断，请把问题拆小一些再试' })
+        return
+      }
+
+      const results: BetaToolResultBlockParam[] = []
+      for (const tu of toolUses) {
+        results.push(abort.signal.aborted ? this.errorResult(tu.id, '用户已停止') : await this.runTool(tu, ctx, cfg, abort, emit))
+      }
+      conv.messages.push({ role: 'user', content: results })
+      if (abort.signal.aborted) {
+        emit({ type: 'done', stopReason: 'aborted', usage })
+        return
+      }
+    }
+    emit({ type: 'error', message: `工具调用超过 ${MAX_TOOL_ROUNDS} 轮，已停止。可以补充更具体的信息后继续提问。` })
+  }
+
+  private errorResult(toolUseId: string, message: string): BetaToolResultBlockParam {
+    return { type: 'tool_result', tool_use_id: toolUseId, is_error: true, content: message }
+  }
+
+  /** 不执行工具时也要给每个 tool_use 回一个结果，保证对话历史合法 */
+  private answerToolUses(conv: Conversation, toolUses: BetaToolUseBlock[], reason: string): void {
+    if (toolUses.length === 0) return
+    conv.messages.push({ role: 'user', content: toolUses.map((tu) => this.errorResult(tu.id, reason)) })
+  }
+
+  private waitForApproval(toolUseId: string, abort: AbortController): Promise<boolean> {
+    return new Promise((resolve) => {
+      const onAbort = () => resolve(false)
+      abort.signal.addEventListener('abort', onAbort, { once: true })
+      this.approvals.set(toolUseId, (ok) => {
+        abort.signal.removeEventListener('abort', onAbort)
+        resolve(ok)
+      })
+    })
+  }
+
+  private async runTool(
+    tu: BetaToolUseBlock,
+    ctx: AiContext,
+    cfg: AiConfig,
+    abort: AbortController,
+    emit: ChatEmit
+  ): Promise<BetaToolResultBlockParam> {
+    const needsApproval = tu.name === 'run_readonly_query' && cfg.confirmReadonly
+    emit({ type: 'tool_start', toolUseId: tu.id, name: tu.name, input: tu.input, needsApproval })
+    const outcome = await runDbTool(this.deps.manager, tu.name, tu.input, targetOf(ctx), {
+      approve: needsApproval ? () => this.waitForApproval(tu.id, abort) : undefined
+    })
+    emit({ type: 'tool_result', toolUseId: tu.id, ok: outcome.ok, summary: outcome.summary, resultSet: outcome.resultSet })
+    return outcome.ok ? { type: 'tool_result', tool_use_id: tu.id, content: outcome.text } : this.errorResult(tu.id, outcome.text)
+  }
+
+  // ---------------- 编辑器内联生成（Cmd+K） ----------------
+
+  async inline(req: AiInlineRequest): Promise<void> {
+    const emit = (e: DistributiveOmit<AiInlineEvent, 'requestId'>) => this.deps.emitInline({ ...e, requestId: req.requestId } as AiInlineEvent)
+    const abort = new AbortController()
+    this.inlineAborts.set(req.requestId, abort)
+    const cfg = this.deps.getConfig()
+    try {
+      const text = await this.buildUserText(undefined, req.context, `需求：${req.instruction}`)
+      if (cfg.backend === 'agent') {
+        const out = await this.agentInline(cfg, text, abort, (delta) => emit({ type: 'delta', text: delta }))
+        if (abort.signal.aborted) throw new AgentError('已取消')
+        emit({ type: 'done', sql: stripCodeFence(out) })
+        return
+      }
+      const bundle = createClient(cfg)
+      const stream = bundle.client.beta.messages.stream(
+        {
+          model: cfg.model,
+          max_tokens: 16000,
+          system: INLINE_SYSTEM_PROMPT,
+          messages: [{ role: 'user', content: text }],
+          thinking: { type: 'adaptive' },
+          output_config: { effort: cfg.effort },
+          ...bundle.extraParams
+        },
+        { signal: abort.signal }
+      )
+      stream.on('text', (delta) => emit({ type: 'delta', text: delta }))
+      const message = await stream.finalMessage()
+      if (message.stop_reason === 'refusal') throw new Error('模型拒绝了这个请求，可以换个说法再试')
+      const out = message.content
+        .filter((b): b is Anthropic.Beta.Messages.BetaTextBlock => b.type === 'text')
+        .map((b) => b.text)
+        .join('')
+      emit({ type: 'done', sql: stripCodeFence(out) })
+    } catch (e) {
+      if (abort.signal.aborted || e instanceof Anthropic.APIUserAbortError) emit({ type: 'error', message: '已取消' })
+      else emit({ type: 'error', message: describeAiError(e, cfg.model) })
+    } finally {
+      this.inlineAborts.delete(req.requestId)
+    }
+  }
+
+  cancelInline(requestId: string): void {
+    this.inlineAborts.get(requestId)?.abort()
+  }
+}

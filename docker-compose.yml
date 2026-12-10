@@ -1,0 +1,51 @@
+# 示例数据库：docker compose up -d，然后 npm run sample:seed 给 Doris / ES 写入示例数据
+# MySQL          127.0.0.1:13306  root / dbtools      库 shop
+# PostgreSQL     127.0.0.1:15432  postgres / dbtools  库 shop
+# Elasticsearch  127.0.0.1:19200  elastic / dbtools   索引 orders、products
+# Redis          127.0.0.1:16379  无密码              示例键由 tests/redis.test.ts 写入 db15
+# Doris          127.0.0.1:19030  root（无密码）       库 shop（MySQL 协议）
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: dbtools-sample-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: dbtools
+      MYSQL_DATABASE: shop
+      TZ: Asia/Shanghai
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci"]
+    ports: ["127.0.0.1:13306:3306"]
+    volumes:
+      - ./scripts/seed/mysql.sql:/docker-entrypoint-initdb.d/01-shop.sql:ro
+  postgres:
+    image: postgres:17-alpine
+    container_name: dbtools-sample-postgres
+    environment:
+      POSTGRES_PASSWORD: dbtools
+      POSTGRES_DB: shop
+      TZ: Asia/Shanghai
+    ports: ["127.0.0.1:15432:5432"]
+    volumes:
+      - ./scripts/seed/postgres.sql:/docker-entrypoint-initdb.d/01-shop.sql:ro
+  elasticsearch:
+    image: elasticsearch:9.5.7
+    container_name: dbtools-sample-es
+    environment:
+      discovery.type: single-node
+      ELASTIC_PASSWORD: dbtools
+      xpack.security.enabled: "true"
+      xpack.security.http.ssl.enabled: "false"
+      cluster.routing.allocation.disk.threshold_enabled: "false"
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+    ports: ["127.0.0.1:19200:9200"]
+  redis:
+    image: redis:8-alpine
+    container_name: dbtools-sample-redis
+    ports: ["127.0.0.1:16379:6379"]
+  doris:
+    image: apache/doris:all-in-one-4.1.5
+    container_name: dbtools-sample-doris
+    # 一个容器里跑 1 个 FE + 1 个 BE；Docker 内存较小时限制内存，避免 BE 被 OOM
+    environment:
+      FE_HEAP: 768m
+      BE_CONFIG_EXTRA: "mem_limit = 1800M"
+    ports: ["127.0.0.1:19030:9030", "127.0.0.1:18030:8030"]

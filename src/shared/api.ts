@@ -1,0 +1,93 @@
+import type {
+  AiChatRequest,
+  AiEvent,
+  AiInlineEvent,
+  AiInlineRequest,
+  ApplyChangesRequest,
+  ConnectionInfo,
+  ConnectionInput,
+  ConversationMeta,
+  ConversationRecord,
+  ConversationSaveInput,
+  DbObject,
+  ExecuteRequest,
+  ExecuteResponse,
+  HistoryEntry,
+  McpStatus,
+  MenuItemSpec,
+  SchemaSnapshot,
+  SettingsPublic,
+  SettingsUpdate,
+  TableDataRequest,
+  TableDataResponse,
+  TableDetail,
+  TableRef
+} from './types'
+
+/** 预加载脚本暴露给界面的 API（window.api） */
+export interface DbToolsApi {
+  connections: {
+    list(): Promise<ConnectionInfo[]>
+    save(input: ConnectionInput): Promise<ConnectionInfo>
+    remove(id: string): Promise<void>
+    test(input: ConnectionInput): Promise<string>
+    connect(id: string): Promise<string>
+    disconnect(id: string): Promise<void>
+  }
+  db: {
+    databases(connectionId: string): Promise<string[]>
+    schemas(connectionId: string, database: string): Promise<string[]>
+    objects(connectionId: string, database: string, schema?: string): Promise<DbObject[]>
+    describe(ref: TableRef): Promise<TableDetail>
+    snapshot(connectionId: string, database: string, force?: boolean): Promise<SchemaSnapshot>
+    defaultDatabase(connectionId: string): Promise<string | undefined>
+    tableData(req: TableDataRequest): Promise<TableDataResponse>
+    tableCount(req: TableDataRequest): Promise<number>
+    applyChanges(req: ApplyChangesRequest): Promise<number>
+    dropOrTruncate(ref: TableRef, action: 'drop' | 'truncate', objectType: 'table' | 'view'): Promise<void>
+  }
+  query: {
+    execute(req: ExecuteRequest): Promise<ExecuteResponse>
+    cancel(sessionId: string): Promise<void>
+    closeSession(sessionId: string): Promise<void>
+  }
+  history: {
+    list(connectionId?: string): Promise<HistoryEntry[]>
+    clear(): Promise<void>
+  }
+  settings: {
+    get(): Promise<SettingsPublic>
+    update(update: SettingsUpdate): Promise<SettingsPublic>
+  }
+  mcp: {
+    status(): Promise<McpStatus>
+    regenerateToken(): Promise<McpStatus>
+  }
+  ai: {
+    chat(req: AiChatRequest): Promise<void>
+    stop(conversationId: string): Promise<void>
+    /** 结束一个对话占用的进程等资源；保存在本机的记录不受影响 */
+    reset(conversationId: string): Promise<void>
+    /** 对话记录保存在本机应用数据目录，按最近更新时间倒序 */
+    listConversations(): Promise<ConversationMeta[]>
+    loadConversation(conversationId: string): Promise<ConversationRecord | null>
+    saveConversation(input: ConversationSaveInput): Promise<ConversationMeta[]>
+    deleteConversation(conversationId: string): Promise<ConversationMeta[]>
+    approve(toolUseId: string, approved: boolean): Promise<void>
+    inline(req: AiInlineRequest): Promise<void>
+    cancelInline(requestId: string): Promise<void>
+    onEvent(cb: (e: AiEvent) => void): () => void
+    onInline(cb: (e: AiInlineEvent) => void): () => void
+  }
+  ui: {
+    contextMenu(items: MenuItemSpec[]): Promise<string | null>
+    confirm(opts: { message: string; detail?: string; okLabel?: string; danger?: boolean }): Promise<boolean>
+    openFile(opts: { title?: string; filters?: { name: string; extensions: string[] }[]; create?: boolean }): Promise<string | null>
+    saveFile(opts: { defaultName: string; content: string; filters?: { name: string; extensions: string[] }[] }): Promise<string | null>
+    readTextFile(opts: { filters?: { name: string; extensions: string[] }[] }): Promise<{ path: string; content: string } | null>
+    writeTextFile(path: string, content: string): Promise<void>
+    copyText(text: string): Promise<void>
+    onMenu(cb: (command: string) => void): () => void
+    setTheme(theme: 'system' | 'light' | 'dark'): Promise<void>
+  }
+}

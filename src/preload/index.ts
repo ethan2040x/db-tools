@@ -1,0 +1,85 @@
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
+import type { DbToolsApi } from '@shared/api'
+import type { AiEvent, AiInlineEvent } from '@shared/types'
+
+type Envelope = { ok: true; data: unknown } | { ok: false; error: string }
+
+/** 主进程统一返回 {ok, data|error}，这里还原成 Promise 的成功/失败 */
+async function call<T>(channel: string, ...args: unknown[]): Promise<T> {
+  const res = (await ipcRenderer.invoke(channel, ...args)) as Envelope
+  if (!res.ok) throw new Error(res.error)
+  return res.data as T
+}
+
+function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
+  const listener = (_e: IpcRendererEvent, payload: T) => cb(payload)
+  ipcRenderer.on(channel, listener)
+  return () => ipcRenderer.removeListener(channel, listener)
+}
+
+const api: DbToolsApi = {
+  connections: {
+    list: () => call('connections:list'),
+    save: (input) => call('connections:save', input),
+    remove: (id) => call('connections:remove', id),
+    test: (input) => call('connections:test', input),
+    connect: (id) => call('connections:connect', id),
+    disconnect: (id) => call('connections:disconnect', id)
+  },
+  db: {
+    databases: (id) => call('db:databases', id),
+    schemas: (id, db) => call('db:schemas', id, db),
+    objects: (id, db, schema) => call('db:objects', id, db, schema),
+    describe: (ref) => call('db:describe', ref),
+    snapshot: (id, db, force) => call('db:snapshot', id, db, force),
+    defaultDatabase: (id) => call('db:defaultDatabase', id),
+    tableData: (req) => call('db:tableData', req),
+    tableCount: (req) => call('db:tableCount', req),
+    applyChanges: (req) => call('db:applyChanges', req),
+    dropOrTruncate: (ref, action, type) => call('db:dropOrTruncate', ref, action, type)
+  },
+  query: {
+    execute: (req) => call('query:execute', req),
+    cancel: (sessionId) => call('query:cancel', sessionId),
+    closeSession: (sessionId) => call('query:closeSession', sessionId)
+  },
+  history: {
+    list: (id) => call('history:list', id),
+    clear: () => call('history:clear')
+  },
+  settings: {
+    get: () => call('settings:get'),
+    update: (u) => call('settings:update', u)
+  },
+  mcp: {
+    status: () => call('mcp:status'),
+    regenerateToken: () => call('mcp:regenerateToken')
+  },
+  ai: {
+    chat: (req) => call('ai:chat', req),
+    stop: (id) => call('ai:stop', id),
+    reset: (id) => call('ai:reset', id),
+    listConversations: () => call('ai:conversations:list'),
+    loadConversation: (id) => call('ai:conversations:load', id),
+    saveConversation: (input) => call('ai:conversations:save', input),
+    deleteConversation: (id) => call('ai:conversations:delete', id),
+    approve: (toolUseId, approved) => call('ai:approve', toolUseId, approved),
+    inline: (req) => call('ai:inline', req),
+    cancelInline: (id) => call('ai:cancelInline', id),
+    onEvent: (cb) => subscribe<AiEvent>('ai:event', cb),
+    onInline: (cb) => subscribe<AiInlineEvent>('ai:inline', cb)
+  },
+  ui: {
+    contextMenu: (items) => call('ui:contextMenu', items),
+    confirm: (opts) => call('ui:confirm', opts),
+    openFile: (opts) => call('ui:openFile', opts),
+    saveFile: (opts) => call('ui:saveFile', opts),
+    readTextFile: (opts) => call('ui:readTextFile', opts),
+    writeTextFile: (path, content) => call('ui:writeTextFile', path, content),
+    copyText: (text) => call('ui:copyText', text),
+    onMenu: (cb) => subscribe<string>('menu:command', cb),
+    setTheme: (theme) => call('ui:setTheme', theme)
+  }
+}
+
+contextBridge.exposeInMainWorld('api', api)

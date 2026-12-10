@@ -1,0 +1,191 @@
+import { BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, type MenuItemConstructorOptions } from 'electron'
+import { readFile, writeFile } from 'node:fs/promises'
+import type {
+  AiChatRequest,
+  AiInlineRequest,
+  ApplyChangesRequest,
+  ConnectionInput,
+  ConversationSaveInput,
+  ExecuteRequest,
+  MenuItemSpec,
+  SettingsUpdate,
+  TableDataRequest,
+  TableRef,
+  ThemeSetting
+} from '@shared/types'
+import type { AppStore } from './store'
+import type { ConnectionManager } from './db/manager'
+import type { AiService } from './ai/service'
+import type { ConversationStore } from './ai/history'
+import type { McpBridge } from './mcp/bridge'
+import { errorMessage } from './db/driver'
+
+interface Deps {
+  store: AppStore
+  manager: ConnectionManager
+  ai: AiService
+  conversations: ConversationStore
+  mcp: McpBridge
+}
+
+/** 注册一个 invoke 处理器，统一包装成 {ok, data|error}，避免 Electron 改写错误信息 */
+function handle(channel: string, fn: (...args: any[]) => unknown): void {
+  ipcMain.handle(channel, async (_event, ...args) => {
+    try {
+      return { ok: true, data: await fn(...args) }
+    } catch (e) {
+      return { ok: false, error: errorMessage(e) }
+    }
+  })
+}
+
+function focusedWindow(): BrowserWindow | undefined {
+  return BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+}
+
+export function registerIpc({ store, manager, ai, conversations, mcp }: Deps): void {
+  // 只允许写入用户通过对话框选择过的路径
+  const writablePaths = new Set<string>()
+
+  // ---------- 连接 ----------
+  handle('connections:list', () => store.listConnections())
+  handle('connections:save', async (input: ConnectionInput) => {
+    const info = store.saveConnection(input)
+    await manager.disconnect(info.id) // 配置变化后重新建立连接
+    return info
+  })
+  handle('connections:remove', async (id: string) => {
+    await manager.disconnect(id)
+    store.deleteConnection(id)
+  })
+  handle('connections:test', (input: ConnectionInput) => manager.test(input))
+  handle('connections:connect', (id: string) => manager.connect(id))
+  handle('connections:disconnect', (id: string) => manager.disconnect(id))
+
+  // ---------- 元数据与表数据 ----------
+  handle('db:databases', (id: string) => manager.listDatabases(id))
+  handle('db:schemas', (id: string, db: string) => manager.listSchemas(id, db))
+  handle('db:objects', (id: string, db: string, schema?: string) => manager.listObjects(id, db, schema))
+  handle('db:describe', (ref: TableRef) => manager.describeTable(ref))
+  handle('db:snapshot', (id: string, db: string, force?: boolean) => manager.schemaSnapshot(id, db, force))
+  handle('db:defaultDatabase', (id: string) => manager.defaultDatabase(id))
+  handle('db:tableData', (req: TableDataRequest) => manager.tableData(req))
+  handle('db:tableCount', (req: TableDataRequest) => manager.tableCount(req))
+  handle('db:applyChanges', (req: ApplyChangesRequest) => manager.applyChanges(req))
+  handle('db:dropOrTruncate', (ref: TableRef, action: 'drop' | 'truncate', type: 'table' | 'view') =>
+    manager.dropOrTruncate(ref, action, type)
+  )
+
+  // ---------- 查询 ----------
+  handle('query:execute', async (req: ExecuteRequest) => {
+    const started = performance.now()
+    const res = await manager.execute(req, store.getSettings().queryRowLimit)
+    store.addHistory({
+      connectionId: req.connectionId,
+      database: res.database ?? req.database,
+      sql: req.sql,
+      durationMs: Math.round(performance.now() - started),
+      ok: !res.results.some((r) => r.kind === 'error')
+    })
+    return res
+  })
+  handle('query:cancel', (sessionId: string) => manager.cancel(sessionId))
+  handle('query:closeSession', (sessionId: string) => manager.closeSession(sessionId))
+  handle('history:list', (id?: string) => store.listHistory(id).slice(0, 200))
+  handle('history:clear', () => store.clearHistory())
+
+  // ---------- 设置 ----------
+  handle('settings:get', () => store.getSettings())
+  handle('settings:update', async (u: SettingsUpdate) => {
+    const s = store.updateSettings(u)
+    if (u.theme) nativeTheme.themeSource = u.theme
+    if (u.mcp) await mcp.sync()
+    return s
+  })
+
+  // ---------- 对外 MCP 服务 ----------
+  handle('mcp:status', () => mcp.status())
+  handle('mcp:regenerateToken', () => mcp.regenerateToken())
+
+  // ---------- AI ----------
+  // chat / inline 是长任务：立即返回，过程通过事件推送
+  handle('ai:chat', (req: AiChatRequest) => {
+    void ai.chat(req)
+  })
+  handle('ai:stop', (id: string) => ai.stop(id))
+  handle('ai:reset', (id: string) => ai.reset(id))
+  // 对话记录只读写本机应用数据目录
+  handle('ai:conversations:list', () => conversations.list())
+  handle('ai:conversations:load', (id: string) => conversations.load(id))
+  handle('ai:conversations:save', (input: ConversationSaveInput) => {
+    conversations.save(input)
+    return conversations.list()
+  })
+  handle('ai:conversations:delete', (id: string) => {
+    ai.forget(id)
+    return conversations.list()
+  })
+  handle('ai:approve', (toolUseId: string, approved: boolean) => ai.approve(toolUseId, approved))
+  handle('ai:inline', (req: AiInlineRequest) => {
+    void ai.inline(req)
+  })
+  handle('ai:cancelInline', (id: string) => ai.cancelInline(id))
+
+  // ---------- 原生界面 ----------
+  handle('ui:contextMenu', (items: MenuItemSpec[]) => {
+    return new Promise<string | null>((resolve) => {
+      let chosen: string | null = null
+      const template: MenuItemConstructorOptions[] = items.map((it) =>
+        it.type === 'separator'
+          ? { type: 'separator' }
+          : { label: it.label, enabled: it.enabled !== false, accelerator: it.accelerator, click: () => (chosen = it.id ?? null) }
+      )
+      const menu = Menu.buildFromTemplate(template)
+      menu.popup({ window: focusedWindow(), callback: () => setTimeout(() => resolve(chosen), 0) })
+    })
+  })
+  handle('ui:confirm', async (opts: { message: string; detail?: string; okLabel?: string; danger?: boolean }) => {
+    const win = focusedWindow()
+    const options = {
+      type: opts.danger ? ('warning' as const) : ('question' as const),
+      buttons: [opts.okLabel ?? '确定', '取消'],
+      defaultId: opts.danger ? 1 : 0,
+      cancelId: 1,
+      message: opts.message,
+      detail: opts.detail
+    }
+    const r = win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options)
+    return r.response === 0
+  })
+  handle('ui:openFile', async (opts: { title?: string; filters?: Electron.FileFilter[]; create?: boolean }) => {
+    const win = focusedWindow()
+    if (opts.create) {
+      const r = await dialog.showSaveDialog(win!, { title: opts.title, filters: opts.filters, defaultPath: 'database.sqlite' })
+      return r.canceled ? null : (r.filePath ?? null)
+    }
+    const r = await dialog.showOpenDialog(win!, { title: opts.title, filters: opts.filters, properties: ['openFile'] })
+    return r.canceled ? null : (r.filePaths[0] ?? null)
+  })
+  handle('ui:saveFile', async (opts: { defaultName: string; content: string; filters?: Electron.FileFilter[] }) => {
+    const r = await dialog.showSaveDialog(focusedWindow()!, { defaultPath: opts.defaultName, filters: opts.filters })
+    if (r.canceled || !r.filePath) return null
+    await writeFile(r.filePath, opts.content, 'utf8')
+    writablePaths.add(r.filePath)
+    return r.filePath
+  })
+  handle('ui:readTextFile', async (opts: { filters?: Electron.FileFilter[] }) => {
+    const r = await dialog.showOpenDialog(focusedWindow()!, { filters: opts.filters, properties: ['openFile'] })
+    if (r.canceled || !r.filePaths[0]) return null
+    const path = r.filePaths[0]
+    writablePaths.add(path)
+    return { path, content: await readFile(path, 'utf8') }
+  })
+  handle('ui:writeTextFile', async (path: string, content: string) => {
+    if (!writablePaths.has(path)) throw new Error('只能保存到通过对话框打开或另存为的文件')
+    await writeFile(path, content, 'utf8')
+  })
+  handle('ui:copyText', (text: string) => clipboard.writeText(text))
+  handle('ui:setTheme', (theme: ThemeSetting) => {
+    nativeTheme.themeSource = theme
+  })
+}

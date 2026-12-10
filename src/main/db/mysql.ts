@@ -1,0 +1,451 @@
+import mysql from 'mysql2/promise'
+import type { FieldPacket, Pool, PoolConnection, Connection, ResultSetHeader } from 'mysql2/promise'
+import type {
+  ColumnInfo,
+  ConnectionInput,
+  DbObject,
+  DbType,
+  ForeignKeyInfo,
+  IndexInfo,
+  ResultSet,
+  SchemaSnapshot,
+  StatementResult,
+  TableDetail
+} from '@shared/types'
+import { DB_TYPE_LABEL } from '@shared/types'
+import { firstKeyword, quoteIdent, splitStatements } from '@shared/sql'
+import { SqlDriver, type Session, errorMessage, normalizeRows } from './driver'
+
+const READONLY_TIMEOUT_MS = 30_000
+
+function baseOptions(cfg: ConnectionInput): mysql.ConnectionOptions {
+  return {
+    host: cfg.host || '127.0.0.1',
+    port: cfg.port || (cfg.type === 'mysql' ? 3306 : 9030),
+    user: cfg.user || undefined,
+    password: cfg.password || undefined,
+    database: cfg.database || undefined,
+    ssl: cfg.ssl ? { rejectUnauthorized: false } : undefined,
+    // MySQL 8 的 caching_sha2_password 在服务器重启后需要获取 RSA 公钥；未启用 SSL 时允许获取（与常见客户端一致）
+    allowPublicKeyRetrieval: !cfg.ssl,
+    charset: 'utf8mb4',
+    connectTimeout: 10_000,
+    supportBigNumbers: true,
+    bigNumberStrings: true,
+    dateStrings: true,
+    multipleStatements: false
+  }
+}
+
+function toResultSet(rows: unknown[][], fields: FieldPacket[] | undefined, limit: number): ResultSet {
+  const { rows: normRows, truncated } = normalizeRows(rows, limit)
+  return {
+    columns: (fields ?? []).map((f) => ({ name: f.name, type: f.typeName })),
+    rows: normRows,
+    truncated
+  }
+}
+
+type Queryable = Pool | PoolConnection | Connection
+
+async function queryRows<T = Record<string, unknown>>(conn: Queryable, sql: string, params: unknown[] = []): Promise<T[]> {
+  const [rows] = await conn.query(sql, params)
+  return rows as T[]
+}
+
+/** 执行单条语句，返回统一的结果结构 */
+async function runOne(conn: Queryable, sql: string, rowLimit: number): Promise<StatementResult> {
+  const started = performance.now()
+  try {
+    const [rows, fields] = await conn.query({ sql, rowsAsArray: true })
+    const durationMs = performance.now() - started
+    if (Array.isArray(rows)) {
+      // CALL 存储过程会返回 [结果集..., ResultSetHeader]
+      if (rows.length > 0 && Array.isArray(rows[0]) && Array.isArray(fields?.[0])) {
+        const firstFields = fields[0] as unknown as FieldPacket[]
+        return { sql, kind: 'rows', resultSet: toResultSet(rows[0] as unknown[][], firstFields, rowLimit), durationMs }
+      }
+      return { sql, kind: 'rows', resultSet: toResultSet(rows as unknown[][], fields, rowLimit), durationMs }
+    }
+    const header = rows as ResultSetHeader
+    return { sql, kind: 'ok', affectedRows: header.affectedRows, durationMs }
+  } catch (e) {
+    return { sql, kind: 'error', error: errorMessage(e), durationMs: performance.now() - started }
+  }
+}
+
+class MysqlSession implements Session {
+  database: string | undefined
+  constructor(
+    private conn: Connection,
+    private pool: Pool,
+    database: string | undefined
+  ) {
+    this.database = database
+  }
+
+  async execute(sql: string, rowLimit: number): Promise<StatementResult[]> {
+    const results: StatementResult[] = []
+    let changedDb = false
+    for (const stmt of splitStatements(sql, 'mysql')) {
+      const r = await runOne(this.conn, stmt.sql, rowLimit)
+      results.push(r)
+      if (['USE', 'SWITCH'].includes(firstKeyword(stmt.sql, 'mysql'))) changedDb = true
+      if (r.kind === 'error') break
+    }
+    if (changedDb) {
+      const rows = await queryRows<{ db: string | null }>(this.conn, 'SELECT DATABASE() AS db').catch(() => [])
+      this.database = rows[0]?.db ?? undefined
+    }
+    return results
+  }
+
+  async cancel(): Promise<void> {
+    await this.pool.query(`KILL QUERY ${Number(this.conn.threadId)}`)
+  }
+
+  async useDatabase(db: string): Promise<void> {
+    await this.conn.query(`USE ${quoteIdent('mysql', db)}`)
+    this.database = db
+  }
+
+  async close(): Promise<void> {
+    await this.conn.end().catch(() => this.conn.destroy())
+  }
+}
+
+/**
+ * MySQL 协议驱动。Doris / SelectDB 兼容 MySQL 协议，复用本驱动，差异：
+ * - 没有只读事务与多语句事务：AI 只读查询靠语句白名单 + 独立连接 + query_timeout；表格内编辑关闭；
+ * - 元数据：没有外键；索引用 SHOW INDEX；数据模型（UNIQUE/DUPLICATE/AGGREGATE KEY）从建表语句解析。
+ */
+export class MysqlDriver extends SqlDriver {
+  readonly dialect = 'mysql' as const
+  private pool: Pool
+  private isDoris: boolean
+  /** 连接类型选了 MySQL、实际连的是 Doris / SelectDB 时，按服务端版本标识识别出的引擎 */
+  private detectedEngine?: 'doris' | 'selectdb'
+  private detecting?: Promise<void>
+
+  constructor(private cfg: ConnectionInput) {
+    super()
+    this.isDoris = cfg.type === 'doris' || cfg.type === 'selectdb'
+    this.pool = mysql.createPool({ ...baseOptions(cfg), connectionLimit: 5, waitForConnections: true })
+  }
+
+  /**
+   * Doris / SelectDB 走 MySQL 协议，容易被存成 MySQL 类型的连接；此时只读事务等 MySQL 语法会直接报错。
+   * 首次使用时读一次 @@version_comment，识别出来就按 Doris 处理。查询失败不缓存，下次再试。
+   */
+  private detectEngine(): Promise<void> {
+    if (this.isDoris) return Promise.resolve()
+    this.detecting ??= queryRows<{ c: string }>(this.pool, 'SELECT @@version_comment AS c').then(
+      (rows) => {
+        const comment = String(rows[0]?.c ?? '')
+        const engine = /selectdb/i.test(comment) ? 'selectdb' : /doris/i.test(comment) ? 'doris' : undefined
+        if (engine) {
+          this.detectedEngine = engine
+          this.isDoris = true
+        }
+      },
+      () => {
+        this.detecting = undefined
+      }
+    )
+    return this.detecting
+  }
+
+  /** 实际引擎：识别出 Doris / SelectDB 后以识别结果为准，AI 的方言提示等据此判断 */
+  get type(): DbType {
+    return this.detectedEngine ?? this.cfg.type
+  }
+
+  private get engineLabel(): string {
+    return DB_TYPE_LABEL[this.type]
+  }
+
+  defaultDatabase(): string | undefined {
+    return this.cfg.database || undefined
+  }
+
+  protected rowEditingUnsupported(): string | undefined {
+    return this.isDoris
+      ? `${this.engineLabel} 不支持多语句事务，表格内编辑已关闭。可以在 SQL 编辑器中用 INSERT / UPDATE / DELETE 修改数据（UPDATE 只适用于 Unique Key 模型）。`
+      : undefined
+  }
+
+  async serverVersion(): Promise<string> {
+    await this.detectEngine()
+    if (this.isDoris) {
+      const rows = await queryRows<{ c: string; v: string }>(this.pool, 'SELECT @@version_comment AS c, VERSION() AS v')
+      const comment = rows[0]?.c ?? ''
+      const ver = /version\s+(?:doris-|selectdb-)?(\d[\d.]*)/i.exec(comment)?.[1]
+      return `${this.engineLabel} ${ver ?? comment}`.trim()
+    }
+    const rows = await queryRows<{ v: string }>(this.pool, 'SELECT VERSION() AS v')
+    return `MySQL ${rows[0]?.v ?? ''}`
+  }
+
+  async listDatabases(): Promise<string[]> {
+    const rows = await queryRows<{ Database: string }>(this.pool, 'SHOW DATABASES')
+    return rows.map((r) => r.Database ?? Object.values(r)[0])
+  }
+
+  async listSchemas(): Promise<string[]> {
+    return []
+  }
+
+  async listObjects(database: string): Promise<DbObject[]> {
+    const rows = await queryRows<{ name: string; type: string; comment: string }>(
+      this.pool,
+      `SELECT TABLE_NAME AS name, TABLE_TYPE AS type, TABLE_COMMENT AS comment
+         FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME`,
+      [database]
+    )
+    return rows.map((r) => ({
+      name: r.name,
+      type: /VIEW/i.test(r.type) ? 'view' : 'table',
+      comment: r.comment || undefined
+    }))
+  }
+
+  private async indexesAndKeys(database: string, table: string): Promise<{ indexes: IndexInfo[]; fks: ForeignKeyInfo[] }> {
+    await this.detectEngine()
+    if (this.isDoris) {
+      // Doris：倒排/位图等索引用 SHOW INDEX 查看，没有外键
+      const rows = await queryRows<Record<string, unknown>>(
+        this.pool,
+        `SHOW INDEX FROM ${quoteIdent('mysql', database)}.${quoteIdent('mysql', table)}`
+      ).catch(() => [])
+      const map = new Map<string, IndexInfo>()
+      for (const r of rows) {
+        const name = String(r.Key_name ?? r.key_name ?? '')
+        const idx = map.get(name) ?? { name, columns: [], unique: Number(r.Non_unique ?? 1) === 0, primary: false }
+        idx.columns.push(String(r.Column_name ?? r.column_name ?? ''))
+        map.set(name, idx)
+      }
+      return { indexes: [...map.values()], fks: [] }
+    }
+    const [idxRows, fkRows] = await Promise.all([
+      queryRows<{ name: string; nonUnique: number; col: string }>(
+        this.pool,
+        `SELECT INDEX_NAME AS name, NON_UNIQUE AS nonUnique, COLUMN_NAME AS col
+           FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+          ORDER BY INDEX_NAME, SEQ_IN_INDEX`,
+        [database, table]
+      ),
+      queryRows<{ name: string; col: string; refTable: string; refCol: string }>(
+        this.pool,
+        `SELECT CONSTRAINT_NAME AS name, COLUMN_NAME AS col, REFERENCED_TABLE_NAME AS refTable,
+                REFERENCED_COLUMN_NAME AS refCol
+           FROM information_schema.KEY_COLUMN_USAGE
+          WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL
+          ORDER BY CONSTRAINT_NAME, ORDINAL_POSITION`,
+        [database, table]
+      )
+    ])
+    const idxMap = new Map<string, IndexInfo>()
+    for (const r of idxRows) {
+      const idx = idxMap.get(r.name) ?? { name: r.name, columns: [], unique: Number(r.nonUnique) === 0, primary: r.name === 'PRIMARY' }
+      idx.columns.push(r.col)
+      idxMap.set(r.name, idx)
+    }
+    const fkMap = new Map<string, ForeignKeyInfo>()
+    for (const r of fkRows) {
+      const fk = fkMap.get(r.name) ?? { name: r.name, columns: [], refTable: r.refTable, refColumns: [] }
+      fk.columns.push(r.col)
+      fk.refColumns.push(r.refCol)
+      fkMap.set(r.name, fk)
+    }
+    return { indexes: [...idxMap.values()], fks: [...fkMap.values()] }
+  }
+
+  async describeTable(database: string, _schema: string | undefined, table: string): Promise<TableDetail> {
+    const [colRows, tblRows, keys] = await Promise.all([
+      queryRows<{ name: string; type: string; nullable: string; def: string | null; ckey: string; extra: string; comment: string }>(
+        this.pool,
+        `SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, IS_NULLABLE AS nullable, COLUMN_DEFAULT AS def,
+                COLUMN_KEY AS ckey, EXTRA AS extra, COLUMN_COMMENT AS comment
+           FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION`,
+        [database, table]
+      ),
+      queryRows<{ type: string; comment: string }>(
+        this.pool,
+        `SELECT TABLE_TYPE AS type, TABLE_COMMENT AS comment FROM information_schema.TABLES
+          WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?`,
+        [database, table]
+      ),
+      this.indexesAndKeys(database, table)
+    ])
+    if (tblRows.length === 0) throw new Error(`表 ${database}.${table} 不存在`)
+    const isView = /VIEW/i.test(tblRows[0].type)
+
+    const qualified = `${quoteIdent('mysql', database)}.${quoteIdent('mysql', table)}`
+    let ddl = ''
+    try {
+      const [rows] = await this.pool.query(isView && !this.isDoris ? `SHOW CREATE VIEW ${qualified}` : `SHOW CREATE TABLE ${qualified}`)
+      const row = (rows as Record<string, string>[])[0] ?? {}
+      ddl = (row['Create Table'] ?? row['Create View'] ?? Object.values(row)[1] ?? '') + ';'
+    } catch (e) {
+      ddl = `-- 无法获取 DDL: ${errorMessage(e)}`
+    }
+
+    let primaryKey = keys.indexes.find((i) => i.primary)?.columns ?? []
+    let keyCols = new Set(colRows.filter((c) => c.ckey === 'PRI').map((c) => c.name))
+    if (this.isDoris) {
+      // Doris 的数据模型：UNIQUE KEY / PRIMARY KEY 列能唯一定位行；DUPLICATE / AGGREGATE KEY 只是排序键
+      const m = /\b(UNIQUE|PRIMARY|DUPLICATE|AGGREGATE)\s+KEY\s*\(([^)]*)\)/i.exec(ddl)
+      const cols = m ? m[2].split(',').map((s) => s.trim().replace(/^`|`$/g, '')) : []
+      primaryKey = m && /UNIQUE|PRIMARY/i.test(m[1]) ? cols : []
+      keyCols = new Set(primaryKey)
+    }
+
+    const columns: ColumnInfo[] = colRows.map((c) => ({
+      name: c.name,
+      dataType: c.type,
+      nullable: c.nullable === 'YES',
+      defaultValue: c.def,
+      isPrimaryKey: keyCols.has(c.name),
+      autoIncrement: /auto_increment/i.test(c.extra ?? ''),
+      comment: c.comment || undefined
+    }))
+
+    return {
+      name: table,
+      type: isView ? 'view' : 'table',
+      columns,
+      indexes: keys.indexes,
+      foreignKeys: keys.fks,
+      primaryKey,
+      ddl,
+      comment: tblRows[0].comment || undefined
+    }
+  }
+
+  async schemaSnapshot(database: string): Promise<SchemaSnapshot> {
+    await this.detectEngine()
+    const rows = await queryRows<{
+      tname: string
+      ttype: string
+      tcomment: string
+      cname: string
+      ctype: string
+      ckey: string
+      nullable: string
+      ccomment: string
+    }>(
+      this.pool,
+      `SELECT t.TABLE_NAME AS tname, t.TABLE_TYPE AS ttype, t.TABLE_COMMENT AS tcomment,
+              c.COLUMN_NAME AS cname, c.COLUMN_TYPE AS ctype, c.COLUMN_KEY AS ckey,
+              c.IS_NULLABLE AS nullable, c.COLUMN_COMMENT AS ccomment
+         FROM information_schema.TABLES t
+         JOIN information_schema.COLUMNS c ON c.TABLE_SCHEMA = t.TABLE_SCHEMA AND c.TABLE_NAME = t.TABLE_NAME
+        WHERE t.TABLE_SCHEMA = ?
+        ORDER BY t.TABLE_NAME, c.ORDINAL_POSITION`,
+      [database]
+    )
+    const tables = new Map<string, SchemaSnapshot['tables'][number]>()
+    for (const r of rows) {
+      let t = tables.get(r.tname)
+      if (!t) {
+        t = { name: r.tname, type: /VIEW/i.test(r.ttype) ? 'view' : 'table', comment: r.tcomment || undefined, columns: [] }
+        tables.set(r.tname, t)
+      }
+      t.columns.push({
+        name: r.cname,
+        type: r.ctype,
+        pk: r.ckey === 'PRI' || (this.isDoris && r.ckey === 'UNI'),
+        nullable: r.nullable === 'YES',
+        comment: r.ccomment || undefined
+      })
+    }
+    return { database, tables: [...tables.values()] }
+  }
+
+  async selectRows(_database: string, sql: string, params: unknown[]): Promise<ResultSet> {
+    const [rows, fields] = await this.pool.query({ sql, rowsAsArray: true }, params)
+    return toResultSet(rows as unknown[][], fields, Number.MAX_SAFE_INTEGER)
+  }
+
+  async countRows(_database: string, sql: string): Promise<number> {
+    const [rows] = await this.pool.query({ sql, rowsAsArray: true })
+    return Number((rows as unknown[][])[0]?.[0] ?? 0)
+  }
+
+  async runInTransaction(
+    _database: string,
+    statements: Array<{ sql: string; params: unknown[]; expectOne?: boolean }>
+  ): Promise<number> {
+    await this.detectEngine()
+    const unsupported = this.rowEditingUnsupported()
+    if (unsupported) throw new Error(unsupported)
+    const conn = await this.pool.getConnection()
+    let affected = 0
+    try {
+      await conn.beginTransaction()
+      for (const s of statements) {
+        const [res] = await conn.query(s.sql, s.params)
+        const n = (res as ResultSetHeader).affectedRows
+        if (s.expectOne && n !== 1) throw new Error(`预期影响 1 行，实际影响 ${n} 行，已回滚。\n${s.sql}`)
+        affected += n
+      }
+      await conn.commit()
+      return affected
+    } catch (e) {
+      await conn.rollback().catch(() => undefined)
+      throw e
+    } finally {
+      conn.release()
+    }
+  }
+
+  async runReadonly(database: string, sql: string, maxRows: number): Promise<ResultSet> {
+    await this.detectEngine()
+    if (this.isDoris) return this.runReadonlyDoris(database, sql, maxRows)
+    const conn = await this.pool.getConnection()
+    let broken = false
+    try {
+      if (database) await conn.query(`USE ${quoteIdent('mysql', database)}`)
+      // 只读事务：任何写操作都会报错（DDL 已在上层被关键字白名单拦截）
+      await conn.query('START TRANSACTION READ ONLY')
+      try {
+        const [rows, fields] = await conn.query({ sql, rowsAsArray: true, timeout: READONLY_TIMEOUT_MS })
+        if (!Array.isArray(rows)) return { columns: [], rows: [], truncated: false }
+        return toResultSet(rows as unknown[][], fields, maxRows)
+      } finally {
+        await conn.query('ROLLBACK').catch(() => undefined)
+      }
+    } catch (e) {
+      const err = e as { fatal?: boolean; code?: string }
+      // 超时或协议错误会破坏连接状态，不能放回连接池
+      if (err.fatal || err.code === 'PROTOCOL_SEQUENCE_TIMEOUT') broken = true
+      throw e
+    } finally {
+      if (broken) conn.destroy()
+      else conn.release()
+    }
+  }
+
+  /** Doris 没有只读事务：用独立连接 + 服务端 query_timeout，语句由上层白名单保证只读 */
+  private async runReadonlyDoris(database: string, sql: string, maxRows: number): Promise<ResultSet> {
+    const conn = await mysql.createConnection({ ...baseOptions(this.cfg), database: database || this.cfg.database || undefined })
+    try {
+      await conn.query(`SET query_timeout = ${READONLY_TIMEOUT_MS / 1000}`)
+      const [rows, fields] = await conn.query({ sql, rowsAsArray: true, timeout: READONLY_TIMEOUT_MS + 5000 })
+      if (!Array.isArray(rows)) return { columns: [], rows: [], truncated: false }
+      return toResultSet(rows as unknown[][], fields, maxRows)
+    } finally {
+      await conn.end().catch(() => conn.destroy())
+    }
+  }
+
+  async openSession(database?: string): Promise<Session> {
+    const db = database ?? this.cfg.database
+    const conn = await mysql.createConnection({ ...baseOptions(this.cfg), database: db || undefined })
+    return new MysqlSession(conn, this.pool, db || undefined)
+  }
+
+  async close(): Promise<void> {
+    await this.pool.end().catch(() => undefined)
+  }
+}

@@ -1,0 +1,426 @@
+// 主进程与渲染进程共享的类型定义
+
+export type DbType = 'mysql' | 'postgres' | 'sqlite' | 'doris' | 'selectdb' | 'elasticsearch' | 'redis'
+
+export const DB_TYPES: DbType[] = ['mysql', 'postgres', 'sqlite', 'doris', 'selectdb', 'elasticsearch', 'redis']
+
+export const DB_TYPE_LABEL: Record<DbType, string> = {
+  mysql: 'MySQL',
+  postgres: 'PostgreSQL',
+  sqlite: 'SQLite',
+  doris: 'Doris',
+  selectdb: 'SelectDB',
+  elasticsearch: 'Elasticsearch',
+  redis: 'Redis'
+}
+
+/**
+ * 连接的实际引擎。Doris / SelectDB 走 MySQL 协议，可能被存成 MySQL 类型；
+ * 连接后驱动返回的版本文本以实际引擎名开头（如 "SelectDB 4.0.4"），据此修正界面上的类型显示。
+ */
+export function effectiveDbType(type: DbType, serverVersion?: string): DbType {
+  if (type !== 'mysql' || !serverVersion) return type
+  if (serverVersion.startsWith(`${DB_TYPE_LABEL.selectdb} `)) return 'selectdb'
+  if (serverVersion.startsWith(`${DB_TYPE_LABEL.doris} `)) return 'doris'
+  return type
+}
+
+export const DEFAULT_PORT: Record<DbType, number | undefined> = {
+  mysql: 3306,
+  postgres: 5432,
+  sqlite: undefined,
+  doris: 9030,
+  selectdb: 9030,
+  elasticsearch: 9200,
+  redis: 6379
+}
+
+/** SQL 方言：Doris / SelectDB 走 MySQL 协议与语法；Elasticsearch 和 Redis 不是 SQL 数据库 */
+export type SqlDialect = 'mysql' | 'postgres' | 'sqlite'
+
+export function sqlDialect(type: DbType): SqlDialect | null {
+  switch (type) {
+    case 'mysql':
+    case 'doris':
+    case 'selectdb':
+      return 'mysql'
+    case 'postgres':
+      return 'postgres'
+    case 'sqlite':
+      return 'sqlite'
+    case 'elasticsearch':
+    case 'redis':
+      return null
+  }
+}
+
+/** 没有“库”这一层的连接类型：对象树直接列出表/索引 */
+export function isSingleDatabase(type: DbType): boolean {
+  return type === 'sqlite' || type === 'elasticsearch'
+}
+
+/** 单库类型使用的固定库名 */
+export const SINGLE_DB_NAME: Partial<Record<DbType, string>> = { sqlite: 'main', elasticsearch: '_cluster' }
+
+/** 保存/编辑连接时使用。password 为 undefined 表示“不修改已保存的密码”。 */
+export interface ConnectionInput {
+  id?: string
+  name: string
+  type: DbType
+  host?: string
+  port?: number
+  user?: string
+  password?: string
+  database?: string
+  filePath?: string
+  ssl?: boolean
+  /** Elasticsearch：用户名密码（basic）或 API Key（密码字段存放 Key） */
+  authMode?: 'basic' | 'apikey'
+}
+
+/** 发给渲染进程的连接信息（不含密码）。 */
+export interface ConnectionInfo {
+  id: string
+  name: string
+  type: DbType
+  host?: string
+  port?: number
+  user?: string
+  database?: string
+  filePath?: string
+  ssl?: boolean
+  authMode?: 'basic' | 'apikey'
+  hasPassword: boolean
+}
+
+export type ObjectType = 'table' | 'view'
+
+export interface DbObject {
+  name: string
+  type: ObjectType
+  comment?: string
+}
+
+/** 一个表/视图的定位。MySQL 与 SQLite 不使用 schema。 */
+export interface TableRef {
+  connectionId: string
+  database: string
+  schema?: string
+  table: string
+}
+
+export interface ColumnInfo {
+  name: string
+  dataType: string
+  nullable: boolean
+  defaultValue: string | null
+  isPrimaryKey: boolean
+  autoIncrement?: boolean
+  comment?: string
+}
+
+export interface IndexInfo {
+  name: string
+  columns: string[]
+  unique: boolean
+  primary: boolean
+}
+
+export interface ForeignKeyInfo {
+  name: string
+  columns: string[]
+  refTable: string
+  refColumns: string[]
+}
+
+export interface TableDetail {
+  name: string
+  type: ObjectType
+  columns: ColumnInfo[]
+  indexes: IndexInfo[]
+  foreignKeys: ForeignKeyInfo[]
+  primaryKey: string[]
+  ddl: string
+  comment?: string
+}
+
+/** 用于 AI 上下文与编辑器自动补全的库结构快照 */
+export interface SchemaSnapshot {
+  database: string
+  tables: Array<{
+    schema?: string
+    name: string
+    type: ObjectType
+    comment?: string
+    columns: Array<{ name: string; type: string; pk: boolean; nullable: boolean; comment?: string }>
+  }>
+}
+
+/** 单元格值：已在主进程中归一化为可展示的原始类型 */
+export type CellValue = string | number | boolean | null
+
+export interface ResultColumn {
+  name: string
+  type?: string
+}
+
+export interface ResultSet {
+  columns: ResultColumn[]
+  rows: CellValue[][]
+  truncated: boolean
+  /** Elasticsearch：原始响应 JSON（已格式化），界面可切换查看 */
+  raw?: string
+}
+
+export interface StatementResult {
+  sql: string
+  kind: 'rows' | 'ok' | 'error'
+  resultSet?: ResultSet
+  affectedRows?: number
+  durationMs: number
+  error?: string
+}
+
+export interface ExecuteRequest {
+  connectionId: string
+  database?: string
+  sessionId: string
+  sql: string
+}
+
+export interface ExecuteResponse {
+  results: StatementResult[]
+  database?: string
+}
+
+export interface TableDataRequest {
+  ref: TableRef
+  limit: number
+  offset: number
+  orderBy?: string
+  orderDir?: 'ASC' | 'DESC'
+  where?: string
+}
+
+export interface TableDataResponse {
+  resultSet: ResultSet
+  /** 可用于定位行的键列；为空表示只读 */
+  keyColumns: string[]
+  /** 不展示的辅助列（SQLite 的 rowid、ES 单索引时的 _index） */
+  hiddenColumns?: string[]
+  /** 只读时的原因 */
+  readonlyReason?: string
+  /** 编辑相关的提示（例如 ES 不支持事务） */
+  editNote?: string
+  /** 实际执行的查询（SQL 或 ES 请求），显示在状态栏 */
+  sql: string
+}
+
+export type RowChange =
+  | { type: 'update'; key: Record<string, CellValue>; values: Record<string, CellValue> }
+  | { type: 'insert'; values: Record<string, CellValue> }
+  | { type: 'delete'; key: Record<string, CellValue> }
+
+export interface ApplyChangesRequest {
+  ref: TableRef
+  changes: RowChange[]
+}
+
+export interface HistoryEntry {
+  id: string
+  connectionId: string
+  database?: string
+  sql: string
+  at: number
+  durationMs: number
+  ok: boolean
+}
+
+// ---------------- 设置 ----------------
+
+export type ThemeSetting = 'system' | 'light' | 'dark'
+export type EffortSetting = 'low' | 'medium' | 'high'
+
+/** AI 后端：api 用 API Key 直连模型；agent 驱动本机已登录的 agent */
+export type AiBackend = 'api' | 'agent'
+export type AgentKind = 'claude' | 'codex' | 'agy'
+
+export interface AgentSettings {
+  /** 可执行文件路径；留空则自动查找 */
+  path: string
+  /** 模型；留空使用 agent 自己的默认模型 */
+  model: string
+}
+
+export const AGENT_OPTIONS: { id: AgentKind; label: string; command: string; available: boolean }[] = [
+  { id: 'claude', label: 'Claude Code', command: 'claude', available: true },
+  { id: 'codex', label: 'Codex', command: 'codex', available: true },
+  { id: 'agy', label: 'Antigravity（agy）', command: 'agy', available: true }
+]
+
+export interface McpSettingsPublic {
+  enabled: boolean
+  port: number
+}
+
+/** 对外 MCP 服务的运行状态 */
+export interface McpStatus {
+  enabled: boolean
+  running: boolean
+  port: number
+  url: string
+  /** 访问令牌，外部 agent 需放在 Authorization: Bearer 头里 */
+  token: string
+  error?: string
+}
+
+export interface AiSettingsPublic {
+  hasApiKey: boolean
+  backend: AiBackend
+  agentKind: AgentKind
+  agents: Record<AgentKind, AgentSettings>
+  baseURL: string
+  model: string
+  proxy: string
+  effort: EffortSetting
+  /** AI 助手执行只读查询前是否需要用户确认 */
+  confirmReadonly: boolean
+}
+
+export interface SettingsPublic {
+  ai: AiSettingsPublic
+  mcp: McpSettingsPublic
+  theme: ThemeSetting
+  pageSize: number
+  queryRowLimit: number
+}
+
+export interface SettingsUpdate {
+  ai?: Partial<AiSettingsPublic> & { apiKey?: string | null }
+  mcp?: Partial<McpSettingsPublic>
+  theme?: ThemeSetting
+  pageSize?: number
+  queryRowLimit?: number
+}
+
+export const MODEL_OPTIONS = [
+  { id: 'claude-opus-5-5', label: 'Claude Opus 5.5（默认）' },
+  { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5（更快）' },
+  { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5（最快）' },
+  { id: 'claude-fable-5-2', label: 'Claude Fable 5.2（最强）' }
+]
+
+// ---------------- AI ----------------
+
+/** 每次向 AI 发消息时附带的编辑器上下文 */
+export interface AiContext {
+  connectionId?: string
+  database?: string
+  /** 当前查询编辑器里的 SQL */
+  editorSql?: string
+  /** 编辑器里选中的文本 */
+  selection?: string
+  /** 最近一次执行错误 */
+  lastError?: string
+  /** 当前打开的表 */
+  focusTable?: { schema?: string; table: string }
+}
+
+export interface AiChatRequest {
+  conversationId: string
+  text: string
+  context: AiContext
+}
+
+export interface AiInlineRequest {
+  requestId: string
+  instruction: string
+  context: AiContext
+}
+
+export type AiEvent =
+  | { conversationId: string; type: 'thinking_delta'; text: string }
+  | { conversationId: string; type: 'text_delta'; text: string }
+  | { conversationId: string; type: 'block_start'; blockType: 'text' | 'thinking' }
+  | {
+      conversationId: string
+      type: 'tool_start'
+      toolUseId: string
+      name: string
+      input: unknown
+      needsApproval: boolean
+    }
+  | {
+      conversationId: string
+      type: 'tool_result'
+      toolUseId: string
+      ok: boolean
+      summary: string
+      resultSet?: ResultSet
+    }
+  | { conversationId: string; type: 'done'; stopReason: string | null; usage?: AiUsage }
+  | { conversationId: string; type: 'error'; message: string }
+
+export interface AiUsage {
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+}
+
+// ---------------- AI 对话记录（保存在本机） ----------------
+
+export type ChatPart =
+  | { type: 'thinking'; text: string }
+  | { type: 'text'; text: string }
+  | {
+      type: 'tool'
+      toolUseId: string
+      name: string
+      input: Record<string, unknown>
+      status: 'awaiting' | 'running' | 'ok' | 'error'
+      summary?: string
+      resultSet?: ResultSet
+    }
+
+export interface ChatMessage {
+  id: string
+  role: 'user' | 'assistant'
+  text?: string
+  parts: ChatPart[]
+  error?: string
+  usage?: AiUsage
+  done?: boolean
+}
+
+/** 历史列表里的一项 */
+export interface ConversationMeta {
+  id: string
+  title: string
+  createdAt: number
+  updatedAt: number
+  messageCount: number
+}
+
+/** 一段完整的对话记录（界面展示用的内容） */
+export interface ConversationRecord extends ConversationMeta {
+  messages: ChatMessage[]
+}
+
+export interface ConversationSaveInput {
+  id: string
+  title: string
+  messages: ChatMessage[]
+}
+
+export type AiInlineEvent =
+  | { requestId: string; type: 'delta'; text: string }
+  | { requestId: string; type: 'done'; sql: string }
+  | { requestId: string; type: 'error'; message: string }
+
+export interface MenuItemSpec {
+  id?: string
+  label?: string
+  type?: 'separator'
+  enabled?: boolean
+  accelerator?: string
+}

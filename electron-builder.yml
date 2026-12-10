@@ -1,0 +1,22 @@
+appId: com.aidbtools.app
+productName: AI DB Tools
+directories:
+  output: release
+  buildResources: build
+files:
+  - out/**
+  - package.json
+  # Claude Agent SDK 随包附带的 Claude Code（约 400MB）不打进安装包：Agent 模式使用用户本机已安装的 claude
+  - '!node_modules/@anthropic-ai/claude-agent-sdk-*/**'
+asar: true
+mac:
+  category: public.app-category.developer-tools
+  target:
+    - target: dmg
+      arch: [arm64]
+  # 没有开发者证书时使用 ad-hoc 签名，可在本机直接运行
+  identity: '-'
+  hardenedRuntime: false
+  gatekeeperAssess: false
+dmg:
+  title: AI DB Tools
