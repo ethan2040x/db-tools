@@ -1,5 +1,30 @@
 import type { SqlDialect } from './types'
 
+/**
+ * 语句首尾可以去掉的空白：ASCII 的 \t \n \v \f \r 和空格（MySQL 的 my_isspace、PostgreSQL scan.l 的 space、
+ * SQLite 的 sqlite3Isspace 都认），外加 U+FEFF（BOM）：SQLite 的词法把它当空白，以 BOM 开头的 DELETE 在 SQLite 上
+ * 会真的执行，必须认出首关键字；MySQL / PostgreSQL 遇到前导 BOM 会报错，去掉后执行的就是检查过的同一份文本。
+ * JS 的 \s 和 trim() 还包含 U+2028、NBSP、U+3000 等，数据库不当空白（MySQL / PostgreSQL 还把非 ASCII 字符
+ * 当作标识符的一部分），语句首尾的这些字符原样保留、交给数据库。
+ */
+const SQL_SPACE_CHARS = '\t\n\v\f\r \ufeff'
+
+function trimSqlSpace(s: string): string {
+  return trimSqlSpaceEnd(trimSqlSpaceStart(s))
+}
+
+function trimSqlSpaceStart(s: string): string {
+  let i = 0
+  while (i < s.length && SQL_SPACE_CHARS.includes(s[i])) i++
+  return s.slice(i)
+}
+
+function trimSqlSpaceEnd(s: string): string {
+  let j = s.length
+  while (j > 0 && SQL_SPACE_CHARS.includes(s[j - 1])) j--
+  return s.slice(0, j)
+}
+
 export interface SqlStatement {
   sql: string
   /** 在原文本中的起止偏移（含 sql 部分，不含分隔符） */
@@ -21,8 +46,9 @@ export function splitStatements(text: string, dialect: SqlDialect): SqlStatement
 
   const push = (endExclusive: number) => {
     const raw = text.slice(stmtStart, endExclusive)
-    const trimmedStartOffset = raw.length - raw.trimStart().length
-    const sql = raw.trim()
+    // 只去掉 SQL_SPACE_CHARS（ASCII 空白和 BOM）：其他 Unicode 空白数据库不当空白，原样保留；检查与执行用同一份文本
+    const trimmedStartOffset = raw.length - trimSqlSpaceStart(raw).length
+    const sql = trimSqlSpace(raw)
     if (sql && !isOnlyComments(sql, dialect)) {
       const start = stmtStart + trimmedStartOffset
       out.push({ sql, start, end: start + sql.length })
@@ -34,7 +60,8 @@ export function splitStatements(text: string, dialect: SqlDialect): SqlStatement
 
     // MySQL 客户端 DELIMITER 指令：只在行首（忽略前导空白）识别
     if (dialect === 'mysql' && (ch === 'D' || ch === 'd') && isDirectivePosition(text, i, stmtStart, dialect)) {
-      const m = /^delimiter[ \t]+(\S+)[^\n]*(\n|$)/i.exec(text.slice(i))
+      // mysql 客户端按 ASCII 空白切分 DELIMITER 的参数（Unicode 空白算作分隔符的一部分）
+      const m = /^delimiter[ \t]+([^\x00-\x20]+)[^\n]*(\n|$)/i.exec(text.slice(i))
       if (m) {
         push(i)
         delimiter = m[1]
@@ -66,10 +93,18 @@ function isDirectivePosition(text: string, i: number, stmtStart: number, dialect
   let j = i - 1
   while (j >= 0 && (text[j] === ' ' || text[j] === '\t')) j--
   if (j >= 0 && text[j] !== '\n') return false
-  return isOnlyComments(text.slice(stmtStart, i), dialect) || text.slice(stmtStart, i).trim() === ''
+  return isOnlyComments(text.slice(stmtStart, i), dialect) || trimSqlSpace(text.slice(stmtStart, i)) === ''
 }
 
-function skipToLineEnd(text: string, i: number): number {
+/**
+ * 行注释的结束位置（含换行符）。与各数据库的词法一致：PostgreSQL 把单独的 \r 也当作行结束，
+ * MySQL 和 SQLite 只认 \n（实测）。PostgreSQL 若也只认 \n，`--\r` 之后真正会执行的内容会被当成注释看漏。
+ */
+function skipToLineEnd(text: string, i: number, dialect: SqlDialect): number {
+  if (dialect === 'postgres') {
+    for (let j = i; j < text.length; j++) if (text[j] === '\n' || text[j] === '\r') return j + 1
+    return text.length
+  }
   const endIdx = text.indexOf('\n', i)
   return endIdx === -1 ? text.length : endIdx + 1
 }
@@ -125,10 +160,11 @@ function scanSpecial(text: string, i: number, dialect: SqlDialect): Segment | un
   const next = text[i + 1]
   if (ch === '-' && next === '-') {
     const after = text[i + 2]
-    if (dialect !== 'mysql' || after === undefined || /[\s\x00-\x1f]/.test(after)) return { kind: 'line-comment', end: skipToLineEnd(text, i) }
+    // MySQL 只在 -- 后面紧跟 ASCII 空白或控制字符时才当注释；U+2028、NBSP 等紧跟时不是注释（JS 的 \s 会误判）
+    if (dialect !== 'mysql' || after === undefined || /[\x00-\x20]/.test(after)) return { kind: 'line-comment', end: skipToLineEnd(text, i, dialect) }
     return undefined
   }
-  if (ch === '#' && dialect === 'mysql') return { kind: 'line-comment', end: skipToLineEnd(text, i) }
+  if (ch === '#' && dialect === 'mysql') return { kind: 'line-comment', end: skipToLineEnd(text, i, dialect) }
   if (ch === '/' && next === '*') {
     // MariaDB 的 /*M! … */ 不区分大小写（/*m! … */ 同样会被执行）
     if (dialect === 'mysql' && (text[i + 2] === '!' || ((text[i + 2] === 'M' || text[i + 2] === 'm') && text[i + 3] === '!'))) {
@@ -207,6 +243,7 @@ const QUOTED_IDENT_PLACEHOLDER = ' _quoted_ident_ '
 /** 从 i 开始跳过空白和注释后，下一个字符是不是左括号（用来识别带引号的函数名调用） */
 function followedByParen(sql: string, i: number, dialect: SqlDialect): boolean {
   while (i < sql.length) {
+    // 有意用比数据库宽的 \s：多跳过的 Unicode 空白只会让更多带引号的名字被当成函数名检查（只会多拒绝）
     if (/\s/.test(sql[i])) {
       i++
       continue
@@ -248,12 +285,15 @@ function structuralText(sql: string, dialect: SqlDialect): string {
 }
 
 function isOnlyComments(sql: string, dialect: SqlDialect): boolean {
+  // 去掉注释后只剩空白（按 JS 的 \s，含 U+FEFF、NBSP、U+3000 等）的片段没有可执行内容，丢掉不会漏检；
+  // 这样 SELECT 1;<U+3000> 不会多切出一条语句。有内容的语句首尾仍只去 SQL_SPACE_CHARS
   return stripComments(sql, dialect).trim() === ''
 }
 
 /** 语句的第一个关键字（大写），会跳过注释与左括号 */
 export function firstKeyword(sql: string, dialect: SqlDialect): string {
-  const s = stripComments(sql, dialect).trimStart().replace(/^\(+\s*/, '')
+  // 只跳过 SQL_SPACE_CHARS（ASCII 空白和 BOM）：前面有其他 Unicode 空白时数据库不认这个关键字，这里也认不出（只会多拒绝）
+  const s = trimSqlSpaceStart(stripComments(sql, dialect)).replace(/^\(+[\t\n\v\f\r \ufeff]*/, '')
   const m = /^[A-Za-z]+/.exec(s)
   return m ? m[0].toUpperCase() : ''
 }
@@ -318,6 +358,7 @@ export function tokenize(sql: string, dialect: SqlDialect): SqlToken[] {
   let i = 0
   while (i < sql.length) {
     const ch = sql[i]
+    // 有意用 \s：单词只匹配 ASCII，非 ASCII 字符本来就是单词边界，把 Unicode 空白当空白不会让任何关键字被漏认
     if (/\s/.test(ch)) {
       i++
       continue
@@ -477,6 +518,8 @@ export function checkReadonlySql(sql: string, dialect: SqlDialect): ReadonlyChec
     return { ok: false, reason: `只允许只读语句（SELECT / SHOW / EXPLAIN 等），当前语句以 ${kw || '未知内容'} 开头` }
   }
   const structural = structuralText(stmt, dialect).toLowerCase()
+  // 下面的 \b、\s 比数据库宽（数据库把 $ 和非 ASCII 字符当标识符的一部分、不把 Unicode 空白当空白），
+  // 只会多匹配、多拒绝，不会漏掉数据库认得出的写法，所以保留
   if (/\binto\s+(outfile|dumpfile)\b/.test(structural)) {
     return { ok: false, reason: '不允许写出文件（INTO OUTFILE / DUMPFILE）' }
   }
@@ -508,7 +551,9 @@ export function findDangerousStatements(sql: string, dialect: SqlDialect): Dange
     else if (kw === 'TRUNCATE') warnings.push({ sql: short, reason: '清空表数据（TRUNCATE）' })
     else if (kw === 'ALTER') warnings.push({ sql: short, reason: '修改表结构（ALTER）' })
     else if (kw === 'RENAME') warnings.push({ sql: short, reason: '重命名对象（RENAME）' })
-    else if ((kw === 'DELETE' || kw === 'UPDATE') && !/\bwhere\b/i.test(structural)) {
+    // 不能用 \b：它按 ASCII 判断词边界，而 MySQL / PostgreSQL 把 $ 和非 ASCII 字符当标识符的一部分，
+    // DELETE FROM éwhere 里并没有 WHERE
+    else if ((kw === 'DELETE' || kw === 'UPDATE') && !/(?<![A-Za-z0-9_$\u0080-\uffff])where(?![A-Za-z0-9_$\u0080-\uffff])/i.test(structural)) {
       warnings.push({ sql: short, reason: kw === 'DELETE' ? '没有 WHERE 条件，将删除整张表的数据' : '没有 WHERE 条件，将更新整张表的数据' })
     }
   }

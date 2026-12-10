@@ -1,5 +1,5 @@
 import { useEffect, useState, type MouseEvent as ReactMouseEvent } from 'react'
-import { FileCode2, PanelLeft, Plus, Settings, Sparkles, Table2, TableProperties, X, Database, Wand2, MessageSquareText } from 'lucide-react'
+import { FileCode2, GitCompareArrows, PanelLeft, Plus, Settings, Sparkles, Table2, TableProperties, X, Database, Wand2, MessageSquareText } from 'lucide-react'
 import { api } from './lib/api'
 import { commands, errMsg, onToasts, toast, type Toast } from './lib/util'
 import { ENV_LABEL, connectionColor } from '@shared/types'
@@ -14,6 +14,7 @@ import { TestDataDialog } from './components/TestDataDialog'
 import { QueryTab } from './tabs/QueryTab'
 import { TableDataTab } from './tabs/TableDataTab'
 import { StructureTab } from './tabs/StructureTab'
+import { SchemaDiffTab } from './tabs/SchemaDiffTab'
 
 function useDrag(initial: number, min: number, max: number, direction: 1 | -1) {
   const [size, setSize] = useState(initial)
@@ -37,6 +38,7 @@ function useDrag(initial: number, min: number, max: number, direction: 1 | -1) {
 function TabIcon({ tab }: { tab: Tab }) {
   if (tab.kind === 'query') return <FileCode2 size={13} color="var(--accent)" />
   if (tab.kind === 'structure') return <TableProperties size={13} color="var(--fg-muted)" />
+  if (tab.kind === 'schema-diff') return <GitCompareArrows size={13} color="var(--accent)" />
   return <Table2 size={13} color="var(--success)" />
 }
 
@@ -243,6 +245,7 @@ export function App() {
                 {t.kind === 'query' && <QueryTab tab={t} active={t.id === activeTabId} />}
                 {t.kind === 'table' && <TableDataTab tab={t} />}
                 {t.kind === 'structure' && <StructureTab tab={t} />}
+                {t.kind === 'schema-diff' && <SchemaDiffTab />}
               </div>
             ))}
           </div>

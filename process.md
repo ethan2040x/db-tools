@@ -4,7 +4,9 @@
 
 ### 进行中
 
-- **E02-11 结构对比与同步** · 状态：进行中 · 档位：轻量流程 · 实现升档：否 · 启动基线：`M package.json`（存量 icon 脚本一行）、`?? .serena/`、`?? build/`、`?? scripts/make-icon.mjs`（均不纳入）· 启动：2026-12-10
+- **E02-12 Agent 的模型与推理强度选择** · 状态：进行中 · 档位：轻量流程 · 实现升档：否 · 含 E02-09 评审遗留的顺带处理 · 启动基线：`M package.json`（存量 icon 脚本一行）、`?? .serena/`、`?? build/`、`?? scripts/make-icon.mjs`（均不纳入）· 启动：2026-12-10
+
+- **E02-11 结构对比与同步** · 状态：有遗留（DONE_WITH_CONCERNS）· 档位：轻量流程 · 四轮实现（超上限后主控裁定继续做最后一处小修）· 改动：`schema-diff.ts` / `schema-sync.ts`（规范化、差异、同步脚本）、`schemaLoad`、结构对比标签页、三个驱动的 `describeTable` 补元数据；并修了 `checkReadonlySql` 的两处存量缺口（PostgreSQL 的 `\r` 行结束、MySQL `--` 后的 Unicode 空白）· 验证：typecheck / vitest 499 通过 1 既有跳过 / build / `e2e/smoke-schema-diff.mjs` 全过 · 评审：三次评审的问题均已修，收尾修复未再评审 · 遗留见日志 · 已提交：见 git log `feat(E02-11)` · 日志：`docs/development/log/E02-11-schema-diff.md` · 下一张：E02-12
 
 - **E02-10 Redis Cluster / Sentinel** · 状态：有遗留（DONE_WITH_CONCERNS）· 档位：完整流程 · 两轮实现 · 改动：`src/main/db/redis-topology.ts` 适配层（单机 / Cluster / Sentinel）、合并游标的跨节点 SCAN、地址映射、哨兵密码加密保存、连接对话框的部署模式、docker-compose 两个测试 profile · 验证：typecheck / vitest 429 通过 1 既有跳过 / build / `e2e/smoke-redis-cluster.mjs` 与 `smoke-redis.mjs` 全过 · 评审：复审 APPROVE · 遗留见日志 · 已提交：见 git log `feat(E02-10)` · 日志：`docs/development/log/E02-10-redis-cluster.md` · 下一张：E02-11
 

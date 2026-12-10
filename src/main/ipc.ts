@@ -11,6 +11,7 @@ import type {
   ImportPreviewRequest,
   ImportStartRequest,
   MenuItemSpec,
+  SchemaLoadRequest,
   SettingsUpdate,
   SnippetInput,
   TableAnnotation,
@@ -26,6 +27,7 @@ import type { AiService } from './ai/service'
 import type { ConversationStore } from './ai/history'
 import type { McpBridge } from './mcp/bridge'
 import type { ImportService } from './db/import'
+import type { SchemaLoader } from './db/schemaLoad'
 import { previewFile, type ImportFiles } from './db/importSource'
 import { errorMessage } from './db/driver'
 import { checkBinary } from './binary'
@@ -38,6 +40,7 @@ interface Deps {
   mcp: McpBridge
   imports: ImportService
   importFiles: ImportFiles
+  schemaLoader: SchemaLoader
 }
 
 /** 注册一个 invoke 处理器，统一包装成 {ok, data|error}，避免 Electron 改写错误信息 */
@@ -55,7 +58,7 @@ function focusedWindow(): BrowserWindow | undefined {
   return BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
 }
 
-export function registerIpc({ store, manager, ai, conversations, mcp, imports, importFiles }: Deps): void {
+export function registerIpc({ store, manager, ai, conversations, mcp, imports, importFiles, schemaLoader }: Deps): void {
   // 只允许写入用户通过对话框选择过的路径
   const writablePaths = new Set<string>()
 
@@ -118,6 +121,10 @@ export function registerIpc({ store, manager, ai, conversations, mcp, imports, i
   })
   handle('import:start', (req: ImportStartRequest) => imports.start(req))
   handle('import:cancel', (jobId: string) => imports.cancel(String(jobId ?? '')))
+
+  // ---------- 结构对比（只读取元数据；同步脚本由界面生成，在查询页里由用户确认后执行） ----------
+  handle('schemaDiff:load', (req: SchemaLoadRequest) => schemaLoader.load(req))
+  handle('schemaDiff:cancel', (jobId: string) => schemaLoader.cancel(String(jobId ?? '')))
 
   // ---------- 业务备注 ----------
   handle('annotations:get', (id: string, db: string) => store.getAnnotations(id, db))

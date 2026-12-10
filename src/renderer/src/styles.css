@@ -2278,3 +2278,154 @@ button {
 .testdata-check-note {
   font-size: 11.5px;
 }
+
+/* ---------- 结构对比 ---------- */
+
+.sd-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.sd-form {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sd-side {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sd-side-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-muted);
+}
+.sd-side .select {
+  max-width: 220px;
+}
+.sd-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+.sd-empty {
+  padding: 24px;
+}
+.sd-empty .note {
+  max-width: 560px;
+}
+.sd-failures {
+  display: block;
+  max-height: 120px;
+  overflow: auto;
+}
+.sd-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.sd-list {
+  width: 260px;
+  flex-shrink: 0;
+  overflow: auto;
+  border-right: 1px solid var(--border);
+  padding: 4px 6px;
+}
+.sd-row {
+  gap: 6px;
+}
+.sd-row input {
+  margin: 0;
+}
+.sd-danger-icon {
+  color: var(--danger);
+  flex-shrink: 0;
+}
+.tree-row.selected .sd-danger-icon {
+  color: inherit;
+}
+.sd-detail {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.sd-detail-inner {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.sd-detail-head {
+  gap: 10px;
+}
+.sd-items {
+  flex: 1;
+  overflow: auto;
+  font-size: 12px;
+}
+.sd-item {
+  display: grid;
+  grid-template-columns: 22px minmax(180px, 1.2fr) 1fr 1fr;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  align-items: start;
+  cursor: default;
+}
+.sd-item input {
+  margin: 2px 0 0;
+}
+.sd-item-head {
+  position: sticky;
+  top: 0;
+  background: var(--bg-subtle);
+  color: var(--fg-muted);
+  font-weight: 600;
+  z-index: 1;
+}
+.sd-item.danger-on {
+  background: var(--deleted);
+}
+.sd-item-kind {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.sd-change {
+  font-size: 11px;
+}
+.sd-def {
+  font-size: 11px;
+  word-break: break-all;
+  user-select: text;
+}
+.sd-danger-text {
+  color: var(--danger);
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.sd-manual {
+  color: var(--warning);
+  font-size: 11px;
+}
+.sd-foot {
+  gap: 6px 10px;
+  height: auto;
+  padding: 6px 10px;
+  flex-wrap: wrap;
+  overflow: visible;
+}
+.sd-foot .grow {
+  min-width: 0;
+}
+
+.sd-unavailable {
+  color: var(--fg-muted);
+  cursor: default;
+}

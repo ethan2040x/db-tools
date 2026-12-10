@@ -239,6 +239,26 @@ export interface ColumnInfo {
   isPrimaryKey: boolean
   autoIncrement?: boolean
   comment?: string
+  /** MySQL：默认值是表达式（EXTRA 含 DEFAULT_GENERATED，如 CURRENT_TIMESTAMP），否则为字面量 */
+  defaultIsExpression?: boolean
+  /** MySQL：字符集与排序规则（只有字符串类列有） */
+  charset?: string
+  collation?: string
+  /** MySQL：ON UPDATE 子句（如 CURRENT_TIMESTAMP） */
+  onUpdate?: string
+  /** MySQL / PostgreSQL：生成列的表达式；stored 为 false 表示 VIRTUAL */
+  generated?: { expression: string; stored: boolean }
+  /** PostgreSQL：标识列（GENERATED ALWAYS / BY DEFAULT AS IDENTITY） */
+  identity?: 'always' | 'by-default'
+  /** MySQL：不可见列（8.0.23+） */
+  invisible?: boolean
+  /** MySQL：空间列的 SRID（8.0.3+） */
+  srid?: number
+  /** MySQL：EXTRA 里本工具不认识的列属性（结构同步时该列的修改交给人工） */
+  unknownAttributes?: string
+  /** PostgreSQL：用户自定义类型（枚举、域等，数组取元素类型）所在的 schema 和类型名；内置类型没有 */
+  typeSchema?: string
+  typeName?: string
 }
 
 export interface IndexInfo {
@@ -246,13 +266,37 @@ export interface IndexInfo {
   columns: string[]
   unique: boolean
   primary: boolean
+  /** 索引方法：MySQL 为 BTREE / HASH / FULLTEXT / SPATIAL，PostgreSQL 为 btree / gin 等 */
+  method?: string
+  /** MySQL：每个键的 SQL 片段（已加引号，含前缀长度、DESC、函数索引的表达式），与 columns 对齐 */
+  parts?: string[]
+  /** PostgreSQL / SQLite：数据库给出的完整建索引语句（PostgreSQL 为 pg_get_indexdef） */
+  definition?: string
+  /** PostgreSQL：部分索引的条件 */
+  where?: string
+  /** 由约束（PostgreSQL 的 UNIQUE / 主键约束，SQLite 的 UNIQUE / 主键）自动建立，删改要走约束 */
+  constraint?: boolean
 }
+
+export type ForeignKeyAction = 'NO ACTION' | 'RESTRICT' | 'CASCADE' | 'SET NULL' | 'SET DEFAULT'
 
 export interface ForeignKeyInfo {
   name: string
   columns: string[]
   refTable: string
   refColumns: string[]
+  /** 被引用表所在的库（MySQL）或 schema（PostgreSQL）；refTableName 为不带限定的表名 */
+  refSchema?: string
+  refTableName?: string
+  onDelete?: ForeignKeyAction
+  onUpdate?: ForeignKeyAction
+}
+
+/** PostgreSQL 的 CHECK 约束（结构对比建新表时用） */
+export interface CheckConstraintInfo {
+  name: string
+  /** pg_get_constraintdef 的输出，如 CHECK (qty > 0) */
+  definition: string
 }
 
 export interface TableDetail {
@@ -264,6 +308,8 @@ export interface TableDetail {
   primaryKey: string[]
   ddl: string
   comment?: string
+  /** PostgreSQL：CHECK 约束 */
+  checks?: CheckConstraintInfo[]
 }
 
 /** 用于 AI 上下文与编辑器自动补全的库结构快照 */
@@ -766,3 +812,39 @@ export interface ImportResult extends ImportProgress {
 export type ImportEvent =
   | { jobId: string; type: 'progress'; progress: ImportProgress }
   | { jobId: string; type: 'done'; result: ImportResult }
+
+// ---------------- 结构对比 ----------------
+
+/** 读取一侧（某个库 / schema）全部表的结构 */
+export interface SchemaLoadRequest {
+  /** 界面生成的任务 id：进度事件和取消用 */
+  jobId: string
+  connectionId: string
+  database: string
+  /** PostgreSQL 的 schema，默认 public */
+  schema?: string
+}
+
+export interface SchemaLoadProgress {
+  jobId: string
+  /** 已读取（含失败）的表数 */
+  done: number
+  total: number
+}
+
+export interface SchemaLoadResult {
+  /** 实际引擎（以 MySQL 类型保存的 Doris / SelectDB 会被识别出来） */
+  dbType: DbType
+  serverVersion: string
+  database: string
+  schema?: string
+  /** 读取成功的表（不含视图） */
+  tables: TableDetail[]
+  views: string[]
+  /** PostgreSQL：schema 里的用户自定义类型名（生成脚本时检查目标里有没有同名类型） */
+  types?: string[]
+  /** 读取失败的表：单独列出，不让整个对比失败 */
+  failures: Array<{ table: string; error: string }>
+  /** 被取消：tables 只含取消前读到的部分 */
+  cancelled: boolean
+}

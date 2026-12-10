@@ -59,6 +59,8 @@ export interface Driver {
   openWriter?(database: string): Promise<WriteConnection>
   /** MySQL：表的存储引擎（information_schema.TABLES.ENGINE）；其他数据库不提供，Doris / SelectDB 返回 null */
   tableEngine?(database: string, table: string): Promise<string | null>
+  /** PostgreSQL：某个 schema 里的用户自定义类型名（结构对比用，只读） */
+  listTypes?(database: string, schema?: string): Promise<string[]>
   defaultDatabase(): string | undefined
   close(): Promise<void>
 }

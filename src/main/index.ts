@@ -8,6 +8,7 @@ import { registerIpc } from './ipc'
 import { McpBridge } from './mcp/bridge'
 import { ImportService } from './db/import'
 import { ImportFiles } from './db/importSource'
+import { SchemaLoader } from './db/schemaLoad'
 
 // 端到端测试时使用独立的数据目录，避免污染真实配置
 if (process.env.DBTOOLS_USER_DATA) app.setPath('userData', process.env.DBTOOLS_USER_DATA)
@@ -195,7 +196,8 @@ app.whenReady().then(() => {
   void mcp.sync()
   const importFiles = new ImportFiles()
   imports = new ImportService({ manager, files: importFiles, emit: (e) => send('import:event', e) })
-  registerIpc({ store, manager, ai, conversations, mcp, imports, importFiles })
+  const schemaLoader = new SchemaLoader({ manager, emit: (e) => send('schemaDiff:progress', e) })
+  registerIpc({ store, manager, ai, conversations, mcp, imports, importFiles, schemaLoader })
   buildMenu()
   createWindow()
   app.on('activate', () => {

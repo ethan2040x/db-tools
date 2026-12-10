@@ -218,6 +218,11 @@ export class ConnectionManager {
     return this.use(connectionId, (d) => d.listObjects(database, schema))
   }
 
+  /** 某个 schema 里的用户自定义类型名（只有 PostgreSQL 有，其余返回空数组） */
+  listTypes(connectionId: string, database: string, schema?: string): Promise<string[]> {
+    return this.use(connectionId, async (d) => (d.listTypes ? d.listTypes(database, schema) : []))
+  }
+
   describeTable(ref: TableRef): Promise<TableDetail> {
     return this.use(ref.connectionId, (d) => d.describeTable(ref.database, ref.schema, ref.table))
   }

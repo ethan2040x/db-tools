@@ -9,7 +9,7 @@ import { AppStore } from '../src/main/store'
 import { ConnectionManager } from '../src/main/db/manager'
 import { connectionColor, ENV_DEFAULT_COLOR } from '@shared/types'
 import { findWriteStatements, splitForReadonlyCheck } from '@shared/readonly'
-import { checkReadonlySql, splitStatements } from '@shared/sql'
+import { checkReadonlySql, findDangerousStatements, splitStatements } from '@shared/sql'
 import type { SqlDialect } from '@shared/types'
 import type { Session } from '../src/main/db/driver'
 
@@ -335,6 +335,15 @@ describe.each(Object.keys(SERVER_CASES) as Array<keyof typeof SERVER_CASES>)('�
     expect(ok.results[0].resultSet!.rows[0][0]).toBe('data')
   })
 
+  it('MySQL：-- 后面紧跟 U+2028 不是注释，数据库确实会执行后面的内容，语句检查必须拦下', async () => {
+    if (!up || type !== 'mysql') return
+    const sql = 'SELECT 1 --\u2028, sleep(0) AS s FROM (SELECT 1 AS `\u2028`) t'
+    // 直接走驱动（绕过语句检查）证明 MySQL 把 sleep 当函数执行了：结果里有 s 列
+    const raw = await manager.driver(id).runReadonly('shop', sql, 1)
+    expect(raw.columns.map((c) => c.name)).toContain('s')
+    await expect(manager.execute({ connectionId: id, database: 'shop', sessionId: 'my-u2028', sql }, 10)).rejects.toThrow(/sleep/)
+  })
+
   it('第二层保护：直接在只读会话上写，数据库本身拒绝', async () => {
     if (!up) return
     const session = await manager.driver(id).openSession('shop', { readonly: true })
@@ -515,5 +524,35 @@ describe.each(Object.keys(SERVER_CASES) as Array<keyof typeof SERVER_CASES>)('�
       expect(Number(res.results[0].resultSet!.rows[0][0])).toBe(0)
     }
     expect(await manager.tableCount({ ref: rwRef, limit: 5, offset: 0, where: 'id <= 3' })).toBe(3)
+  })
+})
+
+// ---------------- 收尾修复：以 BOM 开头的写语句在 SQLite 上真的会执行 ----------------
+
+const SQLITE_BOM_WRITES = [
+  'SELECT 1;\n\ufeffDELETE FROM t',
+  '/* c */\ufeffDELETE FROM t',
+  '-- c\n\ufeffDELETE FROM t',
+  '\ufeff\ufeffDELETE FROM t',
+  ' \ufeffDELETE FROM t',
+  '\ufeffDROP TABLE t'
+]
+
+describe('SQLite 把 BOM 当空白', () => {
+  it('以 BOM 开头的 DELETE / DROP 在 SQLite 上实际执行，所以危险提示是必要的', async () => {
+    const { DatabaseSync } = await import('node:sqlite')
+    for (const sql of SQLITE_BOM_WRITES) {
+      const db = new DatabaseSync(':memory:')
+      try {
+        db.exec('CREATE TABLE t (id INTEGER); INSERT INTO t VALUES (1), (2);')
+        db.exec(sql)
+        const left = db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 't'").get() as { n: number }
+        if (/DROP/.test(sql)) expect(Number(left.n), JSON.stringify(sql)).toBe(0)
+        else expect(Number((db.prepare('SELECT COUNT(*) AS n FROM t').get() as { n: number }).n), JSON.stringify(sql)).toBe(0)
+        expect(findDangerousStatements(sql, 'sqlite'), JSON.stringify(sql)).toHaveLength(1)
+      } finally {
+        db.close()
+      }
+    }
   })
 })

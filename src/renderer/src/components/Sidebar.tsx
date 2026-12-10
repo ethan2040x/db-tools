@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { ChevronDown, ChevronRight, Database, Eye, Folder, FolderOpen, Layers, Loader2, Plus, Search, Server, Table2 } from 'lucide-react'
+import { ChevronDown, ChevronRight, Database, Eye, Folder, FolderOpen, GitCompareArrows, Layers, Loader2, Plus, Search, Server, Table2 } from 'lucide-react'
 import type { ConnectionInfo, DbObject, ObjectType } from '@shared/types'
 import { DB_TYPE_LABEL, ENV_LABEL, SINGLE_DB_NAME, connectionColor, effectiveDbType, isSingleDatabase, sqlDialect } from '@shared/types'
 import { api } from '../lib/api'
@@ -459,8 +459,16 @@ export function Sidebar() {
   return (
     <div className="sidebar">
       <div className="sidebar-header">
+        {/* 新建连接保持第一个按钮（界面流程脚本按 .sidebar-header .icon-btn 点它） */}
         <button className="icon-btn" title="新建连接 (⌘N)" onClick={() => openConnectionDialog()}>
           <Plus size={16} />
+        </button>
+        <button
+          className="icon-btn"
+          title="结构对比：对比两个库的表结构并生成同步脚本"
+          onClick={() => useApp.getState().openTab({ kind: 'schema-diff', title: '结构对比' })}
+        >
+          <GitCompareArrows size={16} />
         </button>
       </div>
       <div className="sidebar-search">

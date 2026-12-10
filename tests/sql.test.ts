@@ -178,3 +178,89 @@ describe('其他工具函数', () => {
     expect(stripCodeFence('SELECT 1;')).toBe('SELECT 1;')
   })
 })
+
+describe('行注释在哪里结束（与各数据库的词法一致）', () => {
+  it('PostgreSQL 把单独的 \\r 也当作行结束：之后的内容不能被当成注释看漏', () => {
+    expect(checkReadonlySql('SELECT 1 --\r, pg_sleep(1)', 'postgres').ok).toBe(false)
+    expect(checkReadonlySql("SELECT --\rset_config('default_transaction_read_only','off',false)", 'postgres').ok).toBe(false)
+    expect(splitStatements('SELECT 1 --\r; SELECT 2', 'postgres').map((s) => s.sql)).toEqual(['SELECT 1 --', 'SELECT 2'])
+    // 正常的注释不受影响
+    expect(checkReadonlySql('SELECT 1 -- 注释\r\n', 'postgres').ok).toBe(true)
+    expect(checkReadonlySql('-- a\rSELECT 1', 'postgres').ok).toBe(true)
+  })
+
+  it('MySQL 和 SQLite 只认 \\n（实测），\\r 不结束注释', () => {
+    expect(splitStatements('SELECT 1 --\r; SELECT 2', 'mysql').map((s) => s.sql)).toEqual(['SELECT 1 --\r; SELECT 2'])
+    expect(splitStatements('SELECT 1 --\r; SELECT 2', 'sqlite').map((s) => s.sql)).toEqual(['SELECT 1 --\r; SELECT 2'])
+  })
+})
+
+describe('MySQL 的 -- 只在后面紧跟 ASCII 空白或控制字符时才是注释', () => {
+  it('U+2028、NBSP、U+3000、U+FEFF 紧跟 -- 时不是注释，后面的函数调用会被认出来', () => {
+    for (const ch of ['\u2028', '\u00a0', '\u3000', '\ufeff']) {
+      const sql = `SELECT 1 --${ch}, sleep(1) AS s FROM (SELECT 1 AS \`${ch}\`) t`
+      expect(checkReadonlySql(sql, 'mysql').ok, JSON.stringify(ch)).toBe(false)
+    }
+  })
+
+  it('正常的注释照常当注释', () => {
+    expect(checkReadonlySql('SELECT 1 -- sleep(1)', 'mysql').ok).toBe(true)
+    expect(checkReadonlySql('SELECT 1 --\tsleep(1)', 'mysql').ok).toBe(true)
+    expect(checkReadonlySql('SELECT 1 --', 'mysql').ok).toBe(true)
+    expect(checkReadonlySql('SELECT 1 --\nFROM dual', 'mysql').ok).toBe(true)
+    // -- 后面直接跟字符不是注释（MySQL 的老规则），这里一直如此
+    expect(checkReadonlySql('SELECT 1 --1', 'mysql').ok).toBe(true)
+  })
+
+  it('只含空白的片段丢掉（不多切出语句）；有内容的语句前面的 Unicode 空白（BOM 除外）不跳过', () => {
+    for (const ws of ['\u3000', '\u00a0', '\ufeff']) {
+      expect(splitStatements(`SELECT 1;${ws}`, 'mysql'), JSON.stringify(ws)).toHaveLength(1)
+      expect(checkReadonlySql(`SELECT 1;${ws}`, 'mysql').ok, JSON.stringify(ws)).toBe(true)
+    }
+    for (const d of ['mysql', 'postgres', 'sqlite'] as const) {
+      const [st] = splitStatements('\u3000DELETE FROM t', d)
+      expect(st.sql).toBe('\u3000DELETE FROM t')
+      expect(firstKeyword(st.sql, d)).toBe('')
+      expect(checkReadonlySql('\u3000DELETE FROM t', d).ok).toBe(false)
+    }
+    expect(firstKeyword('\u00a0SELECT 1', 'mysql')).toBe('')
+    expect(firstKeyword(' \t\nSELECT 1', 'mysql')).toBe('SELECT')
+  })
+
+  it('语句首尾的 BOM 当空白去掉：首关键字照常认出，执行的文本不含 BOM', () => {
+    for (const d of ['mysql', 'postgres', 'sqlite'] as const) {
+      for (const sql of ['\ufeffSELECT 1', '\ufeff\ufeff SELECT 1', ' \ufeff\nSELECT 1\ufeff', '(\ufeffSELECT 1)']) {
+        expect(firstKeyword(sql, d), `${d} ${JSON.stringify(sql)}`).toBe('SELECT')
+        expect(checkReadonlySql(sql, d).ok, `${d} ${JSON.stringify(sql)}`).toBe(true)
+        const [st] = splitStatements(sql, d)
+        expect(st.sql.startsWith('\ufeff') || st.sql.endsWith('\ufeff'), `${d} ${JSON.stringify(sql)}`).toBe(false)
+      }
+    }
+  })
+
+  it('DELETE / UPDATE 是否带 WHERE 按数据库的标识符规则判断', () => {
+    expect(findDangerousStatements('DELETE FROM éwhere', 'mysql').map((w) => w.reason)).toEqual(['没有 WHERE 条件，将删除整张表的数据'])
+    expect(findDangerousStatements('UPDATE t SET a = 1 WHERE$', 'postgres')).toHaveLength(1)
+    expect(findDangerousStatements('DELETE FROM t WHERE id = 1', 'mysql')).toEqual([])
+    expect(findDangerousStatements('DELETE FROM t\nWHERE(id = 1)', 'postgres')).toEqual([])
+  })
+})
+
+/** SQLite 把 BOM 当空白：这些写法都会真的执行 DELETE / DROP（safety.test.ts 里在 SQLite 上实测） */
+const SQLITE_BOM_WRITES = [
+  'SELECT 1;\n\ufeffDELETE FROM t',
+  '/* c */\ufeffDELETE FROM t',
+  '-- c\n\ufeffDELETE FROM t',
+  '\ufeff\ufeffDELETE FROM t',
+  ' \ufeffDELETE FROM t',
+  '\ufeffDROP TABLE t'
+]
+
+describe('以 BOM 开头的写语句', () => {
+  it('sqlite 方言下 findDangerousStatements 都给出提示，只读检查都拒绝', () => {
+    for (const sql of SQLITE_BOM_WRITES) {
+      expect(findDangerousStatements(sql, 'sqlite'), JSON.stringify(sql)).toHaveLength(1)
+      expect(checkReadonlySql(sql, 'sqlite').ok, JSON.stringify(sql)).toBe(false)
+    }
+  })
+})

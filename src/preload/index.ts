@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type { DbToolsApi } from '@shared/api'
-import type { AiEvent, AiInlineEvent, ImportEvent } from '@shared/types'
+import type { AiEvent, AiInlineEvent, ImportEvent, SchemaLoadProgress } from '@shared/types'
 
 type Envelope = { ok: true; data: unknown } | { ok: false; error: string }
 
@@ -45,6 +45,11 @@ const api: DbToolsApi = {
     start: (req) => call('import:start', req),
     cancel: (jobId) => call('import:cancel', jobId),
     onEvent: (cb) => subscribe<ImportEvent>('import:event', cb)
+  },
+  schemaDiff: {
+    load: (req) => call('schemaDiff:load', req),
+    cancel: (jobId) => call('schemaDiff:cancel', jobId),
+    onProgress: (cb) => subscribe<SchemaLoadProgress>('schemaDiff:progress', cb)
   },
   annotations: {
     get: (id, db) => call('annotations:get', id, db),

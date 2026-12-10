@@ -5,6 +5,7 @@ import type {
   ConnectionInput,
   DbObject,
   DbType,
+  ForeignKeyAction,
   ForeignKeyInfo,
   IndexInfo,
   ResultSet,
@@ -155,6 +156,97 @@ export function mysqlKillAllowed(row: ProcessRow | undefined, expect: { id: numb
   return expect.infoPrefixes.some((p) => p.length > 0 && info.startsWith(p))
 }
 
+interface StatisticsRow {
+  name: string
+  nonUnique: number
+  col: string | null
+  method: string | null
+  subPart: number | null
+  collation: string | null
+  expr?: string | null
+}
+
+/**
+ * 还原 information_schema 里表达式的转义：MySQL 8 的 GENERATION_EXPRESSION、表达式型 COLUMN_DEFAULT、
+ * STATISTICS.EXPRESSION 把整段表达式按字符串规则转义过一遍（' 写成 \'，\ 写成 \\），原样拼进语句会语法错误。
+ * 判断方法：转义过的文本里没有“裸”的单引号（每个 ' 前面都是反斜杠）；这时逐字符去掉一层反斜杠。
+ * 没有转义（有裸引号，或根本没有字符串）的表达式原样返回，_utf8mb4'…' 之类的字符集前缀不受影响。
+ */
+export function unescapeMysqlExpression(s: string): string {
+  if (!s.includes("'")) return s
+  let bare = 0
+  let out = ''
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]
+    if (ch === '\\' && i + 1 < s.length) {
+      out += s[i + 1]
+      i++
+      continue
+    }
+    if (ch === "'") bare++
+    out += ch
+  }
+  return bare === 0 ? out : s
+}
+
+/**
+ * 按顺序尝试几种查询写法：老版本的 information_schema 缺少新增的列时（ER_BAD_FIELD_ERROR）退回下一种，
+ * 并记住能用的那一种（state.index），之后直接用它。其他错误照常抛出。
+ */
+export async function queryWithFieldFallback<T>(variants: string[], state: { index: number }, run: (sql: string) => Promise<T>): Promise<T> {
+  for (;;) {
+    const sql = variants[state.index]
+    try {
+      return await run(sql)
+    } catch (e) {
+      if ((e as { code?: string }).code !== 'ER_BAD_FIELD_ERROR' || state.index >= variants.length - 1) throw e
+      state.index++
+    }
+  }
+}
+
+/** information_schema.COLUMNS 的查询：依次去掉 SRS_ID（8.0.3+）、GENERATION_EXPRESSION（5.7+） */
+export const MYSQL_COLUMN_QUERIES = [
+  ', GENERATION_EXPRESSION AS genExpr, CHARACTER_SET_NAME AS charset, COLLATION_NAME AS collation, SRS_ID AS srid',
+  ', GENERATION_EXPRESSION AS genExpr, CHARACTER_SET_NAME AS charset, COLLATION_NAME AS collation',
+  ', CHARACTER_SET_NAME AS charset, COLLATION_NAME AS collation'
+].map(
+  (extra) => `SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, IS_NULLABLE AS nullable, COLUMN_DEFAULT AS def,
+                COLUMN_KEY AS ckey, EXTRA AS extra, COLUMN_COMMENT AS comment${extra}
+           FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION`
+)
+
+/** Doris / SelectDB 只取基础列（它们的 information_schema 不保证有生成列、字符集等列） */
+const MYSQL_COLUMN_QUERY_BASE = `SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, IS_NULLABLE AS nullable, COLUMN_DEFAULT AS def,
+                COLUMN_KEY AS ckey, EXTRA AS extra, COLUMN_COMMENT AS comment
+           FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION`
+
+/** information_schema.STATISTICS 的查询：8.0.13 之前没有 EXPRESSION 列 */
+export const MYSQL_STATISTICS_QUERIES = [true, false].map(
+  (withExpr) => `SELECT INDEX_NAME AS name, NON_UNIQUE AS nonUnique, COLUMN_NAME AS col, INDEX_TYPE AS method,
+              SUB_PART AS subPart, COLLATION AS collation${withExpr ? ', EXPRESSION AS expr' : ''}
+         FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+        ORDER BY INDEX_NAME, SEQ_IN_INDEX`
+)
+
+/** EXTRA 里认识的标记；剩下的内容说明有本工具不认识的列属性，结构同步时该列的修改交给人工 */
+export function unknownColumnExtra(extra: string): string | undefined {
+  const rest = extra
+    .replace(/\bauto_increment\b/gi, '')
+    .replace(/\bDEFAULT_GENERATED\b/gi, '')
+    .replace(/\bon update \S+/gi, '')
+    .replace(/\b(VIRTUAL|STORED) GENERATED\b/gi, '')
+    .replace(/\bINVISIBLE\b/gi, '')
+    .trim()
+  return rest || undefined
+}
+
+/** information_schema 里外键的 ON DELETE / ON UPDATE 规则 */
+function fkRule(v: string | null | undefined): ForeignKeyAction | undefined {
+  const s = String(v ?? '').toUpperCase()
+  return s === 'NO ACTION' || s === 'RESTRICT' || s === 'CASCADE' || s === 'SET NULL' || s === 'SET DEFAULT' ? s : undefined
+}
+
 /**
  * MySQL 协议驱动。Doris / SelectDB 兼容 MySQL 协议，复用本驱动，差异：
  * - 没有只读事务与多语句事务：AI 只读查询靠语句白名单 + 独立连接 + query_timeout；表格内编辑关闭；
@@ -253,6 +345,15 @@ export class MysqlDriver extends SqlDriver {
     }))
   }
 
+  /** 能用的 STATISTICS / COLUMNS 查询写法（老版本缺列时退回） */
+  private statsQuery = { index: 0 }
+  private columnsQuery = { index: 0 }
+
+  /** 索引的每个键：列名、唯一性、索引方法、前缀长度、排序方向、函数索引的表达式 */
+  private statisticsRows(database: string, table: string): Promise<StatisticsRow[]> {
+    return queryWithFieldFallback(MYSQL_STATISTICS_QUERIES, this.statsQuery, (sql) => queryRows<StatisticsRow>(this.pool, sql, [database, table]))
+  }
+
   private async indexesAndKeys(database: string, table: string): Promise<{ indexes: IndexInfo[]; fks: ForeignKeyInfo[] }> {
     await this.detectEngine()
     if (this.isDoris) {
@@ -271,32 +372,53 @@ export class MysqlDriver extends SqlDriver {
       return { indexes: [...map.values()], fks: [] }
     }
     const [idxRows, fkRows] = await Promise.all([
-      queryRows<{ name: string; nonUnique: number; col: string }>(
+      this.statisticsRows(database, table),
+      queryRows<{ name: string; col: string; refSchema: string; refTable: string; refCol: string; delRule: string | null; updRule: string | null }>(
         this.pool,
-        `SELECT INDEX_NAME AS name, NON_UNIQUE AS nonUnique, COLUMN_NAME AS col
-           FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
-          ORDER BY INDEX_NAME, SEQ_IN_INDEX`,
-        [database, table]
-      ),
-      queryRows<{ name: string; col: string; refTable: string; refCol: string }>(
-        this.pool,
-        `SELECT CONSTRAINT_NAME AS name, COLUMN_NAME AS col, REFERENCED_TABLE_NAME AS refTable,
-                REFERENCED_COLUMN_NAME AS refCol
-           FROM information_schema.KEY_COLUMN_USAGE
-          WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL
-          ORDER BY CONSTRAINT_NAME, ORDINAL_POSITION`,
+        `SELECT k.CONSTRAINT_NAME AS name, k.COLUMN_NAME AS col, k.REFERENCED_TABLE_SCHEMA AS refSchema,
+                k.REFERENCED_TABLE_NAME AS refTable, k.REFERENCED_COLUMN_NAME AS refCol,
+                r.DELETE_RULE AS delRule, r.UPDATE_RULE AS updRule
+           FROM information_schema.KEY_COLUMN_USAGE k
+           LEFT JOIN information_schema.REFERENTIAL_CONSTRAINTS r
+             ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.TABLE_NAME = k.TABLE_NAME AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME
+          WHERE k.TABLE_SCHEMA = ? AND k.TABLE_NAME = ? AND k.REFERENCED_TABLE_NAME IS NOT NULL
+          ORDER BY k.CONSTRAINT_NAME, k.ORDINAL_POSITION`,
         [database, table]
       )
     ])
     const idxMap = new Map<string, IndexInfo>()
     for (const r of idxRows) {
-      const idx = idxMap.get(r.name) ?? { name: r.name, columns: [], unique: Number(r.nonUnique) === 0, primary: r.name === 'PRIMARY' }
-      idx.columns.push(r.col)
+      const idx = idxMap.get(r.name) ?? {
+        name: r.name,
+        columns: [],
+        unique: Number(r.nonUnique) === 0,
+        primary: r.name === 'PRIMARY',
+        method: r.method || undefined,
+        parts: []
+      }
+      idx.columns.push(r.col ?? '(表达式)')
+      // 键的 SQL 片段：函数索引用表达式，普通列带前缀长度和降序
+      // SPATIAL 索引的 SUB_PART 是内部值（如 32），建索引时不能带前缀长度
+      const prefix = r.subPart && !/^SPATIAL$/i.test(r.method ?? '') ? `(${Number(r.subPart)})` : ''
+      const part =
+        r.col === null || r.col === undefined
+          ? `(${unescapeMysqlExpression(r.expr ?? '')})`
+          : `${quoteIdent('mysql', r.col)}${prefix}${r.collation === 'D' ? ' DESC' : ''}`
+      idx.parts!.push(part)
       idxMap.set(r.name, idx)
     }
     const fkMap = new Map<string, ForeignKeyInfo>()
     for (const r of fkRows) {
-      const fk = fkMap.get(r.name) ?? { name: r.name, columns: [], refTable: r.refTable, refColumns: [] }
+      const fk = fkMap.get(r.name) ?? {
+        name: r.name,
+        columns: [],
+        refTable: r.refTable,
+        refColumns: [],
+        refSchema: r.refSchema || undefined,
+        refTableName: r.refTable,
+        onDelete: fkRule(r.delRule),
+        onUpdate: fkRule(r.updRule)
+      }
       fk.columns.push(r.col)
       fk.refColumns.push(r.refCol)
       fkMap.set(r.name, fk)
@@ -305,14 +427,24 @@ export class MysqlDriver extends SqlDriver {
   }
 
   async describeTable(database: string, _schema: string | undefined, table: string): Promise<TableDetail> {
+    await this.detectEngine()
+    type ColumnRow = {
+      name: string
+      type: string
+      nullable: string
+      def: string | null
+      ckey: string
+      extra: string
+      comment: string
+      genExpr?: string | null
+      charset?: string | null
+      collation?: string | null
+      srid?: number | string | null
+    }
     const [colRows, tblRows, keys] = await Promise.all([
-      queryRows<{ name: string; type: string; nullable: string; def: string | null; ckey: string; extra: string; comment: string }>(
-        this.pool,
-        `SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, IS_NULLABLE AS nullable, COLUMN_DEFAULT AS def,
-                COLUMN_KEY AS ckey, EXTRA AS extra, COLUMN_COMMENT AS comment
-           FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION`,
-        [database, table]
-      ),
+      this.isDoris
+        ? queryRows<ColumnRow>(this.pool, MYSQL_COLUMN_QUERY_BASE, [database, table])
+        : queryWithFieldFallback(MYSQL_COLUMN_QUERIES, this.columnsQuery, (sql) => queryRows<ColumnRow>(this.pool, sql, [database, table])),
       queryRows<{ type: string; comment: string }>(
         this.pool,
         `SELECT TABLE_TYPE AS type, TABLE_COMMENT AS comment FROM information_schema.TABLES
@@ -344,15 +476,36 @@ export class MysqlDriver extends SqlDriver {
       keyCols = new Set(primaryKey)
     }
 
-    const columns: ColumnInfo[] = colRows.map((c) => ({
-      name: c.name,
-      dataType: c.type,
-      nullable: c.nullable === 'YES',
-      defaultValue: c.def,
-      isPrimaryKey: keyCols.has(c.name),
-      autoIncrement: /auto_increment/i.test(c.extra ?? ''),
-      comment: c.comment || undefined
-    }))
+    const columns: ColumnInfo[] = colRows.map((c) => {
+      const extra = c.extra ?? ''
+      const col: ColumnInfo = {
+        name: c.name,
+        dataType: c.type,
+        nullable: c.nullable === 'YES',
+        defaultValue: c.def,
+        isPrimaryKey: keyCols.has(c.name),
+        autoIncrement: /auto_increment/i.test(extra),
+        comment: c.comment || undefined
+      }
+      if (this.isDoris) return col
+      // 表达式默认值：MySQL 8 在 EXTRA 里标 DEFAULT_GENERATED；5.7 的 CURRENT_TIMESTAMP 没有这个标记
+      if (c.def !== null && (/DEFAULT_GENERATED/i.test(extra) || (/^(datetime|timestamp)/i.test(c.type) && /^current_timestamp/i.test(c.def)))) {
+        col.defaultIsExpression = true
+        col.defaultValue = unescapeMysqlExpression(c.def)
+      }
+      const onUpdate = /\bon update (\S+)/i.exec(extra)?.[1]
+      if (onUpdate) col.onUpdate = onUpdate
+      if (/\b(VIRTUAL|STORED) GENERATED\b/i.test(extra) && c.genExpr) {
+        col.generated = { expression: unescapeMysqlExpression(c.genExpr), stored: /STORED GENERATED/i.test(extra) }
+      }
+      if (c.charset) col.charset = c.charset
+      if (c.collation) col.collation = c.collation
+      if (/\bINVISIBLE\b/i.test(extra)) col.invisible = true
+      if (c.srid !== null && c.srid !== undefined && c.srid !== '') col.srid = Number(c.srid)
+      const unknown = unknownColumnExtra(extra)
+      if (unknown) col.unknownAttributes = unknown
+      return col
+    })
 
     return {
       name: table,

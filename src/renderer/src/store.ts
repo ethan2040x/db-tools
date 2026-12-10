@@ -3,7 +3,8 @@ import type { AiContext, ConnectionInfo, ObjectType, SettingsPublic } from '@sha
 import { api } from './lib/api'
 import { errMsg, toast, uid } from './lib/util'
 
-export type TabKind = 'query' | 'table' | 'structure'
+/** schema-diff：结构对比（不绑定连接，源和目标在页面里选） */
+export type TabKind = 'query' | 'table' | 'structure' | 'schema-diff'
 
 export interface Tab {
   id: string

@@ -4,6 +4,7 @@ import type {
   ColumnInfo,
   ConnectionInput,
   DbObject,
+  ForeignKeyAction,
   ForeignKeyInfo,
   IndexInfo,
   ResultSet,
@@ -42,6 +43,11 @@ function runStatement(stmt: StatementSync, params: unknown[], rowLimit: number):
   }
   const res = stmt.run(...(params as never[]))
   return { changes: Number(res.changes) }
+}
+
+function sqliteFkAction(v: string | undefined): ForeignKeyAction | undefined {
+  const s = String(v ?? '').toUpperCase()
+  return s === 'NO ACTION' || s === 'RESTRICT' || s === 'CASCADE' || s === 'SET NULL' || s === 'SET DEFAULT' ? s : undefined
 }
 
 class SqliteSession implements Session {
@@ -153,13 +159,21 @@ export class SqliteDriver extends SqlDriver {
     }))
 
     const indexes: IndexInfo[] = []
+    const indexSql = new Map(
+      this.all<{ name: string; sql: string | null }>(`SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ?`, table).map(
+        (r) => [r.name, r.sql]
+      )
+    )
     for (const idx of this.all<{ name: string; unique: number; origin: string }>(`PRAGMA index_list(${q})`)) {
       const cols = this.all<{ name: string | null }>(`PRAGMA index_info(${quoteIdent('sqlite', idx.name)})`)
       indexes.push({
         name: idx.name,
         columns: cols.map((c) => c.name ?? '(表达式)'),
         unique: idx.unique === 1,
-        primary: idx.origin === 'pk'
+        primary: idx.origin === 'pk',
+        // origin：c 为 CREATE INDEX；u / pk 为 UNIQUE / 主键约束自动建立（没有建索引语句）
+        constraint: idx.origin !== 'c',
+        definition: indexSql.get(idx.name) ?? undefined
       })
     }
     if (pkCols.length > 0 && !indexes.some((i) => i.primary)) {
@@ -167,8 +181,18 @@ export class SqliteDriver extends SqlDriver {
     }
 
     const fkMap = new Map<number, ForeignKeyInfo>()
-    for (const fk of this.all<{ id: number; table: string; from: string; to: string | null }>(`PRAGMA foreign_key_list(${q})`)) {
-      const item = fkMap.get(fk.id) ?? { name: `fk_${table}_${fk.id}`, columns: [], refTable: fk.table, refColumns: [] }
+    for (const fk of this.all<{ id: number; table: string; from: string; to: string | null; on_update: string; on_delete: string }>(
+      `PRAGMA foreign_key_list(${q})`
+    )) {
+      const item = fkMap.get(fk.id) ?? {
+        name: `fk_${table}_${fk.id}`,
+        columns: [],
+        refTable: fk.table,
+        refColumns: [],
+        refTableName: fk.table,
+        onDelete: sqliteFkAction(fk.on_delete),
+        onUpdate: sqliteFkAction(fk.on_update)
+      }
       item.columns.push(fk.from)
       item.refColumns.push(fk.to ?? '')
       fkMap.set(fk.id, item)

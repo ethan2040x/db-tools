@@ -1,9 +1,11 @@
 import pg from 'pg'
 import { randomBytes } from 'node:crypto'
 import type {
+  CheckConstraintInfo,
   ColumnInfo,
   ConnectionInput,
   DbObject,
+  ForeignKeyAction,
   ForeignKeyInfo,
   IndexInfo,
   ResultSet,
@@ -190,6 +192,33 @@ export class PostgresDriver extends SqlDriver {
     return c
   }
 
+  private versionNums = new Map<string, Promise<number>>()
+
+  /** server_version_num（如 170011）；按版本决定查询里能用哪些系统表列。读取失败时下次再试 */
+  versionNum(database: string): Promise<number> {
+    let p = this.versionNums.get(database)
+    if (!p) {
+      p = this.pool(database)
+        .query<{ v: string }>("SELECT current_setting('server_version_num') AS v")
+        .then((r) => Number(r.rows[0]?.v) || 0)
+      p.catch(() => this.versionNums.delete(database))
+      this.versionNums.set(database, p)
+    }
+    return p
+  }
+
+  /** 结构对比用：某个 schema 里的用户自定义类型名（枚举、域、范围、独立的复合类型），只读 */
+  async listTypes(database: string, schema = 'public'): Promise<string[]> {
+    const r = await this.pool(database).query<{ name: string }>(
+      `SELECT t.typname AS name FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+        LEFT JOIN pg_class c ON c.oid = t.typrelid
+        WHERE n.nspname = $1 AND t.typelem = 0 AND (t.typtype IN ('e', 'd', 'r', 'm') OR (t.typtype = 'c' AND c.relkind = 'c'))
+        ORDER BY t.typname`,
+      [schema]
+    )
+    return r.rows.map((x) => x.name)
+  }
+
   async serverVersion(): Promise<string> {
     const r = await this.pool(this.defaultDb).query<{ v: string }>("SELECT current_setting('server_version') AS v")
     return `PostgreSQL ${r.rows[0]?.v ?? ''}`
@@ -244,68 +273,104 @@ export class PostgresDriver extends SqlDriver {
         notnull: boolean
         def: string | null
         identity: string
+        generated: string
         comment: string | null
         pk: boolean
+        typschema: string | null
+        typname: string | null
+      }>(pgColumnsSql(await this.versionNum(database)), [oid]),
+      pool.query<{
+        name: string
+        unique: boolean
+        primary: boolean
+        cols: (string | null)[]
+        def: string
+        constraint: boolean
+        method: string | null
+        pred: string | null
       }>(
-        `SELECT a.attname AS name, format_type(a.atttypid, a.atttypmod) AS type, a.attnotnull AS notnull,
-                pg_get_expr(d.adbin, d.adrelid) AS def, a.attidentity AS identity,
-                col_description(a.attrelid, a.attnum) AS comment,
-                EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = a.attrelid AND i.indisprimary
-                         AND a.attnum = ANY(i.indkey)) AS pk
-           FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
-          WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped
-          ORDER BY a.attnum`,
-        [oid]
-      ),
-      pool.query<{ name: string; unique: boolean; primary: boolean; cols: (string | null)[]; def: string; constraint: boolean }>(
         `SELECT i.relname AS name, ix.indisunique AS unique, ix.indisprimary AS primary,
+                am.amname AS method, pg_get_expr(ix.indpred, ix.indrelid) AS pred,
                 ARRAY(SELECT a.attname FROM unnest(ix.indkey) WITH ORDINALITY k(attnum, ord)
                         LEFT JOIN pg_attribute a ON a.attrelid = ix.indrelid AND a.attnum = k.attnum
                        ORDER BY k.ord)::text[] AS cols,
                 pg_get_indexdef(ix.indexrelid) AS def,
                 EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = ix.indexrelid) AS constraint
-           FROM pg_index ix JOIN pg_class i ON i.oid = ix.indexrelid
+           FROM pg_index ix JOIN pg_class i ON i.oid = ix.indexrelid LEFT JOIN pg_am am ON am.oid = i.relam
           WHERE ix.indrelid = $1 ORDER BY ix.indisprimary DESC, i.relname`,
         [oid]
       ),
-      pool.query<{ name: string; cols: string[]; reftable: string; refcols: string[] }>(
-        `SELECT c.conname AS name,
+      pool.query<{
+        name: string
+        cols: string[]
+        reftable: string
+        refcols: string[]
+        refschema: string
+        refname: string
+        deltype: string
+        updtype: string
+      }>(
+        `SELECT c.conname AS name, rn.nspname AS refschema, rc.relname AS refname,
+                c.confdeltype AS deltype, c.confupdtype AS updtype,
                 ARRAY(SELECT a.attname FROM unnest(c.conkey) WITH ORDINALITY k(n, o)
                         JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.n ORDER BY k.o)::text[] AS cols,
                 c.confrelid::regclass::text AS reftable,
                 ARRAY(SELECT a.attname FROM unnest(c.confkey) WITH ORDINALITY k(n, o)
                         JOIN pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = k.n ORDER BY k.o)::text[] AS refcols
-           FROM pg_constraint c WHERE c.conrelid = $1 AND c.contype = 'f' ORDER BY c.conname`,
+           FROM pg_constraint c
+           JOIN pg_class rc ON rc.oid = c.confrelid JOIN pg_namespace rn ON rn.oid = rc.relnamespace
+          WHERE c.conrelid = $1 AND c.contype = 'f' ORDER BY c.conname`,
         [oid]
       ),
-      pool.query<{ name: string; def: string }>(
-        `SELECT conname AS name, pg_get_constraintdef(oid) AS def FROM pg_constraint
+      pool.query<{ name: string; def: string; type: string }>(
+        `SELECT conname AS name, pg_get_constraintdef(oid) AS def, contype AS type FROM pg_constraint
           WHERE conrelid = $1 ORDER BY contype = 'p' DESC, conname`,
         [oid]
       )
     ])
 
-    const columns: ColumnInfo[] = cols.rows.map((c) => ({
-      name: c.name,
-      dataType: c.type,
-      nullable: !c.notnull,
-      defaultValue: c.def,
-      isPrimaryKey: c.pk,
-      autoIncrement: c.identity === 'a' || c.identity === 'd' || /^nextval\(/.test(c.def ?? ''),
-      comment: c.comment ?? undefined
-    }))
+    const columns: ColumnInfo[] = cols.rows.map((c) => {
+      const col: ColumnInfo = {
+        name: c.name,
+        dataType: c.type,
+        nullable: !c.notnull,
+        defaultValue: c.def,
+        isPrimaryKey: c.pk,
+        autoIncrement: c.identity === 'a' || c.identity === 'd' || /^nextval\(/.test(c.def ?? ''),
+        comment: c.comment ?? undefined
+      }
+      if (c.identity === 'a') col.identity = 'always'
+      else if (c.identity === 'd') col.identity = 'by-default'
+      // 生成列：pg_attrdef 里存的是生成表达式
+      if (c.generated === 's' && c.def !== null) col.generated = { expression: c.def, stored: true }
+      // 用户自定义类型（枚举、域等）：记下所在 schema，结构对比据此去掉本侧 schema 的限定、生成脚本时改写成目标 schema
+      if (c.typschema && c.typname && c.typschema !== 'pg_catalog' && c.typschema !== 'information_schema') {
+        col.typeSchema = c.typschema
+        col.typeName = c.typname
+      }
+      return col
+    })
     const indexes: IndexInfo[] = idx.rows.map((i) => ({
       name: i.name,
       columns: i.cols.map((c) => c ?? '(表达式)'),
       unique: i.unique,
-      primary: i.primary
+      primary: i.primary,
+      method: i.method ?? undefined,
+      definition: i.def,
+      where: i.pred ?? undefined,
+      constraint: i.constraint
     }))
     const foreignKeys: ForeignKeyInfo[] = fks.rows.map((f) => ({
       name: f.name,
       columns: f.cols,
       refTable: f.reftable,
-      refColumns: f.refcols
+      refColumns: f.refcols,
+      refSchema: f.refschema,
+      refTableName: f.refname,
+      onDelete: PG_FK_ACTION[f.deltype],
+      onUpdate: PG_FK_ACTION[f.updtype]
     }))
+    const checks: CheckConstraintInfo[] = cons.rows.filter((c) => c.type === 'c').map((c) => ({ name: c.name, definition: c.def }))
 
     let ddl: string
     if (isView) {
@@ -338,7 +403,8 @@ export class PostgresDriver extends SqlDriver {
       foreignKeys,
       primaryKey: indexes.find((i) => i.primary)?.columns ?? [],
       ddl,
-      comment: comment ?? undefined
+      comment: comment ?? undefined,
+      checks
     }
   }
 
@@ -497,6 +563,7 @@ export class PostgresDriver extends SqlDriver {
     await Promise.all([...this.pools.values()].map((p) => p.end().catch(() => undefined)))
     this.pools.clear()
     this.types.clear()
+    this.versionNums.clear()
   }
 }
 
@@ -522,6 +589,37 @@ export function isPgConnectionError(e: unknown): boolean {
   if (err.severity === 'FATAL' || err.severity === 'PANIC') return true
   const code = String(err.code ?? '')
   return code.startsWith('08') || code.startsWith('57P')
+}
+
+/** pg_constraint.confdeltype / confupdtype 的取值 */
+const PG_FK_ACTION: Record<string, ForeignKeyAction | undefined> = {
+  a: 'NO ACTION',
+  r: 'RESTRICT',
+  c: 'CASCADE',
+  n: 'SET NULL',
+  d: 'SET DEFAULT'
+}
+
+/**
+ * describeTable 的列查询。按服务器版本拼：attidentity 从 PostgreSQL 10 起才有，attgenerated 从 12 起才有，
+ * 老版本上用常量代替，避免 42703（列不存在）让表结构页、AI 的 describe_table、导入等全部失败。
+ * 用户自定义类型取元素类型（数组）所在的 schema 和类型名。
+ */
+export function pgColumnsSql(versionNum: number): string {
+  const identity = versionNum >= 100000 ? 'a.attidentity' : "''::\"char\""
+  const generated = versionNum >= 120000 ? 'a.attgenerated' : "''::\"char\""
+  return `SELECT a.attname AS name, format_type(a.atttypid, a.atttypmod) AS type, a.attnotnull AS notnull,
+                pg_get_expr(d.adbin, d.adrelid) AS def, ${identity} AS identity, ${generated} AS generated,
+                col_description(a.attrelid, a.attnum) AS comment,
+                EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = a.attrelid AND i.indisprimary
+                         AND a.attnum = ANY(i.indkey)) AS pk,
+                tn.nspname AS typschema, et.typname AS typname
+           FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+           LEFT JOIN pg_type ty ON ty.oid = a.atttypid
+           LEFT JOIN pg_type et ON et.oid = CASE WHEN ty.typelem <> 0 AND ty.typlen = -1 THEN ty.typelem ELSE ty.oid END
+           LEFT JOIN pg_namespace tn ON tn.oid = et.typnamespace
+          WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped
+          ORDER BY a.attnum`
 }
 
 function literal(s: string): string {

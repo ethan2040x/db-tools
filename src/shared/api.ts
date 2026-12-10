@@ -24,6 +24,9 @@ import type {
   ImportStartRequest,
   McpStatus,
   MenuItemSpec,
+  SchemaLoadProgress,
+  SchemaLoadRequest,
+  SchemaLoadResult,
   SchemaSnapshot,
   SettingsPublic,
   SettingsUpdate,
@@ -70,6 +73,12 @@ export interface DbToolsApi {
     start(req: ImportStartRequest): Promise<string>
     cancel(jobId: string): Promise<void>
     onEvent(cb: (e: ImportEvent) => void): () => void
+  }
+  /** 结构对比：读取一侧（库 / schema）全部表的结构，带并发上限和进度，可以取消；只用只读的元数据接口 */
+  schemaDiff: {
+    load(req: SchemaLoadRequest): Promise<SchemaLoadResult>
+    cancel(jobId: string): Promise<void>
+    onProgress(cb: (e: SchemaLoadProgress) => void): () => void
   }
   annotations: {
     /** 一个库的全部业务备注，键见 annotationKey */
