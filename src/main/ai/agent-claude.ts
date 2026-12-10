@@ -162,7 +162,7 @@ export async function runClaudeAgentTurn(p: ClaudeAgentTurn): Promise<AgentTurnR
     }
     if (toolName !== queryTool || !confirm) return { behavior: 'allow', updatedInput: input }
     // 注定会被只读校验拒绝的语句不必打扰用户，放行后由工具自己返回拒绝原因
-    if (readonlyRejection(p.manager, p.target, input)) {
+    if (await readonlyRejection(p.manager, p.target, input)) {
       start(toolUseID, 'run_readonly_query', input, false)
       return { behavior: 'allow', updatedInput: input }
     }

@@ -24,7 +24,8 @@ const api: DbToolsApi = {
     remove: (id) => call('connections:remove', id),
     test: (input) => call('connections:test', input),
     connect: (id) => call('connections:connect', id),
-    disconnect: (id) => call('connections:disconnect', id)
+    disconnect: (id) => call('connections:disconnect', id),
+    trustHostKey: (host, port, fingerprint) => call('connections:trustHostKey', host, port, fingerprint)
   },
   db: {
     databases: (id) => call('db:databases', id),

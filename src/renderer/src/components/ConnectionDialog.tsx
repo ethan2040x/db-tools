@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { CheckCircle2, FilePlus2, FolderOpen, Loader2, XCircle } from 'lucide-react'
-import type { ConnectionEnv, ConnectionInput, DbType } from '@shared/types'
-import { CONNECTION_COLORS, CONNECTION_ENVS, DB_TYPES, DB_TYPE_LABEL, DEFAULT_PORT, ENV_DEFAULT_COLOR, ENV_LABEL } from '@shared/types'
+import { CheckCircle2, FilePlus2, FolderOpen, Loader2, ShieldCheck, XCircle } from 'lucide-react'
+import type { ConnectionEnv, ConnectionInput, DbType, SshAuthMode, SshInput } from '@shared/types'
+import { CONNECTION_COLORS, CONNECTION_ENVS, DB_TYPES, DB_TYPE_LABEL, DEFAULT_PORT, ENV_DEFAULT_COLOR, ENV_LABEL, SSH_DEFAULT_PORT } from '@shared/types'
 
 const DEFAULT_USER: Record<DbType, string | undefined> = {
   mysql: 'root',
@@ -25,6 +25,21 @@ import { useApp } from '../store'
 
 const EMPTY: ConnectionInput = { name: '', type: 'mysql', host: '127.0.0.1', port: 3306, user: 'root', database: '' }
 
+const SSH_EMPTY: SshInput = { enabled: true, host: '', port: SSH_DEFAULT_PORT, user: '', authMode: 'password' }
+
+const SSH_AUTH_MODES: { value: SshAuthMode; label: string }[] = [
+  { value: 'password', label: '密码' },
+  { value: 'key', label: '私钥' },
+  { value: 'agent', label: 'SSH agent' }
+]
+
+/** 从“主机指纹变化”的报错里取出跳板机和新指纹，供「信任新指纹」使用 */
+function parseHostKeyMismatch(text: string): { host: string; port: number; fingerprint: string } | null {
+  const fp = /当前的指纹：(SHA256:[A-Za-z0-9+/]+)/.exec(text)
+  const hp = /跳板机：(.+):(\d+)\s*$/m.exec(text)
+  return fp && hp ? { host: hp[1], port: Number(hp[2]), fingerprint: fp[1] } : null
+}
+
 export function ConnectionDialog() {
   const { open, editing } = useApp((s) => s.connectionDialog)
   const close = useApp((s) => s.closeConnectionDialog)
@@ -32,6 +47,8 @@ export function ConnectionDialog() {
   const disconnect = useApp((s) => s.disconnect)
   const [form, setForm] = useState<ConnectionInput>(EMPTY)
   const [password, setPassword] = useState('')
+  const [sshPassword, setSshPassword] = useState('')
+  const [sshPassphrase, setSshPassphrase] = useState('')
   const [testing, setTesting] = useState(false)
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
   const [saving, setSaving] = useState(false)
@@ -41,6 +58,8 @@ export function ConnectionDialog() {
     if (!open) return
     setForm(editing ? { ...editing, id: editing.id || undefined } : EMPTY)
     setPassword('')
+    setSshPassword('')
+    setSshPassphrase('')
     setResult(null)
   }, [open, editing])
 
@@ -63,6 +82,10 @@ export function ConnectionDialog() {
   // 选「生产」时默认勾上只读（用户可以再取消）
   const setEnv = (env: ConnectionEnv | undefined) => set(env === 'prod' && form.env !== 'prod' ? { env, readonly: true } : { env })
 
+  const setSsh = (patch: Partial<SshInput>) => set({ ssh: { ...(form.ssh ?? SSH_EMPTY), ...patch } })
+  const ssh = form.type !== 'sqlite' && form.ssh?.enabled ? form.ssh : undefined
+  const savedSsh = isEdit ? editing?.ssh : undefined
+
   const isEs = form.type === 'elasticsearch'
   const isRedis = form.type === 'redis'
   const apiKeyMode = isEs && form.authMode === 'apikey'
@@ -82,7 +105,21 @@ export function ConnectionDialog() {
     readonly: !!form.readonly,
     user: form.type === 'elasticsearch' && form.authMode === 'apikey' ? undefined : form.user,
     name: form.name.trim() || (form.type === 'sqlite' ? (form.filePath?.split('/').pop() ?? 'SQLite') : `${form.host}:${form.port}`),
-    password: password ? password : isEdit && editing?.hasPassword ? undefined : ''
+    password: password ? password : isEdit && editing?.hasPassword ? undefined : '',
+    // SQLite 不适用；从没配过 SSH 的连接不写这个字段。SSH 密码和口令同样是留空表示不修改
+    ssh:
+      form.type === 'sqlite' || !form.ssh
+        ? undefined
+        : {
+            enabled: !!form.ssh.enabled,
+            host: form.ssh.host,
+            port: form.ssh.port,
+            user: form.ssh.user,
+            authMode: form.ssh.authMode,
+            privateKeyPath: form.ssh.privateKeyPath,
+            password: sshPassword ? sshPassword : savedSsh?.hasPassword ? undefined : '',
+            passphrase: sshPassphrase ? sshPassphrase : savedSsh?.hasPassphrase ? undefined : ''
+          }
   })
 
   const test = async () => {
@@ -114,6 +151,29 @@ export function ConnectionDialog() {
       setResult({ ok: false, text: errMsg(e) })
     } finally {
       setSaving(false)
+    }
+  }
+
+  const pickKeyFile = async () => {
+    const path = await api.ui.openFile({ title: '选择 SSH 私钥文件' })
+    if (path) setSsh({ privateKeyPath: path })
+  }
+
+  const mismatch = result && !result.ok ? parseHostKeyMismatch(result.text) : null
+  const trustHostKey = async () => {
+    if (!mismatch) return
+    const ok = await api.ui.confirm({
+      message: '信任跳板机的新指纹？',
+      detail: `跳板机：${mismatch.host}:${mismatch.port}\n新指纹：${mismatch.fingerprint}\n\n请先向管理员核对（可在跳板机上执行 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub 查看），确认不是中间人攻击再信任。`,
+      okLabel: '信任新指纹',
+      danger: true
+    })
+    if (!ok) return
+    try {
+      await api.connections.trustHostKey(mismatch.host, mismatch.port, mismatch.fingerprint)
+      setResult({ ok: true, text: '已信任新指纹，请重新测试连接。' })
+    } catch (e) {
+      setResult({ ok: false, text: errMsg(e) })
     }
   }
 
@@ -242,6 +302,106 @@ export function ConnectionDialog() {
                   {isEs ? '使用 HTTPS（不校验证书）' : isRedis ? '使用 TLS 连接（不校验证书）' : '使用 SSL 连接（不校验证书）'}
                 </label>
               </div>
+              <div className="form-row">
+                <label>SSH 隧道</label>
+                <label className="form-inline" style={{ textAlign: 'left', color: 'var(--fg)' }}>
+                  <input type="checkbox" checked={!!form.ssh?.enabled} onChange={(e) => setSsh({ enabled: e.target.checked })} /> 通过 SSH 跳板机连接
+                </label>
+                {ssh && <div className="hint">启用后，上面的{isEs ? '地址' : '主机'}和端口按跳板机能访问到的地址填写（如内网地址）。</div>}
+              </div>
+              {ssh && (
+                <>
+                  <div className="form-row">
+                    <label>跳板机</label>
+                    <div className="form-inline">
+                      <input className="input" style={{ flex: 1 }} placeholder="bastion.example.com" value={ssh.host} onChange={(e) => setSsh({ host: e.target.value })} />
+                      <span className="muted">端口</span>
+                      <input
+                        className="input"
+                        style={{ width: 80 }}
+                        value={ssh.port ?? ''}
+                        placeholder={String(SSH_DEFAULT_PORT)}
+                        onChange={(e) => setSsh({ port: Number(e.target.value.replace(/\D/g, '')) || undefined })}
+                      />
+                    </div>
+                  </div>
+                  <div className="form-row">
+                    <label>SSH 用户名</label>
+                    <input className="input" value={ssh.user} onChange={(e) => setSsh({ user: e.target.value })} />
+                  </div>
+                  <div className="form-row">
+                    <label>SSH 认证</label>
+                    <div className="segmented">
+                      {SSH_AUTH_MODES.map((m) => (
+                        <button key={m.value} className={ssh.authMode === m.value ? 'on' : ''} onClick={() => setSsh({ authMode: m.value })}>
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {ssh.authMode === 'password' && (
+                    <div className="form-row">
+                      <label>SSH 密码</label>
+                      <input
+                        className="input"
+                        type="password"
+                        placeholder={savedSsh?.hasPassword ? '已保存（留空则不修改）' : ''}
+                        value={sshPassword}
+                        onChange={(e) => {
+                          setSshPassword(e.target.value)
+                          setResult(null)
+                        }}
+                      />
+                    </div>
+                  )}
+                  {ssh.authMode === 'key' && (
+                    <>
+                      <div className="form-row">
+                        <label>私钥文件</label>
+                        <div className="form-inline">
+                          <input
+                            className="input mono"
+                            style={{ flex: 1 }}
+                            placeholder="~/.ssh/id_ed25519"
+                            value={ssh.privateKeyPath ?? ''}
+                            onChange={(e) => setSsh({ privateKeyPath: e.target.value })}
+                          />
+                          <button className="icon-btn" title="选择私钥文件" onClick={() => void pickKeyFile()}>
+                            <FolderOpen size={15} />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="form-row">
+                        <label>私钥口令</label>
+                        <input
+                          className="input"
+                          type="password"
+                          placeholder={savedSsh?.hasPassphrase ? '已保存（留空则不修改）' : '私钥没有口令时留空'}
+                          value={sshPassphrase}
+                          onChange={(e) => {
+                            setSshPassphrase(e.target.value)
+                            setResult(null)
+                          }}
+                        />
+                      </div>
+                    </>
+                  )}
+                  {ssh.authMode === 'agent' && (
+                    <div className="form-row">
+                      <label />
+                      <div className="hint" style={{ marginTop: 0 }}>
+                        使用环境变量 SSH_AUTH_SOCK 指向的 ssh-agent 中已加载的密钥。
+                      </div>
+                    </div>
+                  )}
+                  <div className="form-row">
+                    <label />
+                    <div className="hint" style={{ marginTop: 0 }}>
+                      首次连接时记下跳板机的主机指纹，之后指纹变化会拒绝连接。SSH 密码和口令同样加密后保存在本机。
+                    </div>
+                  </div>
+                </>
+              )}
             </>
           )}
           <div className="form-row">
@@ -292,8 +452,13 @@ export function ConnectionDialog() {
             {result && (
               <span style={{ display: 'flex', gap: 6, alignItems: 'flex-start', color: result.ok ? 'var(--success)' : 'var(--danger)' }}>
                 {result.ok ? <CheckCircle2 size={14} style={{ flexShrink: 0 }} /> : <XCircle size={14} style={{ flexShrink: 0 }} />}
-                <span style={{ whiteSpace: 'pre-wrap', userSelect: 'text' }}>{result.text}</span>
+                <span style={{ whiteSpace: 'pre-wrap', userSelect: 'text', minWidth: 0, overflowWrap: 'anywhere' }}>{result.text}</span>
               </span>
+            )}
+            {mismatch && (
+              <button className="btn" style={{ marginTop: 6 }} onClick={() => void trustHostKey()}>
+                <ShieldCheck size={13} /> 信任新指纹
+              </button>
             )}
           </div>
           <button className="btn" onClick={() => void test()} disabled={testing}>

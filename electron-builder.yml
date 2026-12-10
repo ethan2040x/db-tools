@@ -8,7 +8,13 @@ files:
   - package.json
   # Claude Agent SDK 随包附带的 Claude Code（约 400MB）不打进安装包：Agent 模式使用用户本机已安装的 claude
   - '!node_modules/@anthropic-ai/claude-agent-sdk-*/**'
+  # ssh2 的原生加速模块（cpu-features、sshcrypto）是可选的，加载失败时 ssh2 自动退回纯 JS：不打进安装包，也不为 Electron 重新编译
+  - '!node_modules/cpu-features/**'
+  - '!node_modules/nan/**'
+  - '!node_modules/ssh2/lib/protocol/crypto/{src,build}/**'
 asar: true
+# 生产依赖里没有必须编译的原生模块（见上面的排除项），打包时不调用 node-gyp
+npmRebuild: false
 mac:
   category: public.app-category.developer-tools
   target:

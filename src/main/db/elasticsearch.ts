@@ -212,7 +212,7 @@ export class ElasticsearchDriver implements Driver {
     const host = (cfg.host || '127.0.0.1').trim()
     if (/^https?:\/\//i.test(host)) {
       const url = new URL(host)
-      if (cfg.port && !url.port && !/^https:/.test(host)) url.port = String(cfg.port)
+      if (cfg.port && !url.port && url.protocol !== 'https:') url.port = String(cfg.port)
       this.base = url.origin + url.pathname.replace(/\/$/, '')
     } else {
       this.base = `${cfg.ssl ? 'https' : 'http'}://${host}:${cfg.port || 9200}`

@@ -7,6 +7,11 @@ AI 驱动的 macOS 数据库管理工具。支持 MySQL、PostgreSQL、SQLite、
 **数据库**
 
 - 连接管理：新建、编辑、复制、删除、测试连接。密码用 macOS 钥匙串（`safeStorage`）加密后保存。环境、颜色、只读是连接上的可选字段，旧版本保存的连接无需迁移即可读取（视为未设置）。
+- SSH 隧道：MySQL / PostgreSQL / Doris / SelectDB / Elasticsearch / Redis 可以经跳板机连接只能内网访问的库（SQLite 不适用）。在连接对话框里勾选“通过 SSH 跳板机连接”，填跳板机、用户名和认证方式（密码 / 私钥文件 + 口令 / SSH agent，agent 使用环境变量 `SSH_AUTH_SOCK`）；上面的主机和端口按跳板机能访问到的地址填写，Elasticsearch 的完整 URL 会保留协议和路径。
+  - 隧道只监听 `127.0.0.1` 的随机端口；一条已保存的连接对应一条隧道，连接池和查询会话共用。和 `ssh -L` 一样，隧道存续期间本机的其他进程也能连上这个端口：内网里没有设密码的 Redis / Elasticsearch 要留意。跳板机断开后自动清掉该连接的驱动和会话，下次使用时重连。“测试连接”会临时开一条隧道，测完关闭。
+  - 主机指纹：首次连接时记下跳板机指纹（应用数据目录的 `known_hosts.json`），“测试连接”认证通过后也会记下；之后指纹变化会拒绝连接，且在发送密码之前就拒绝。在连接对话框里点“信任新指纹”并确认后才会替换。
+  - SSH 密码和私钥口令是两个独立的密文字段，同样经钥匙串加密，界面只拿到“是否已保存”；编辑时留空表示不修改，切换认证方式后不再用到的密码 / 口令会被清掉。
+  - 报错会说明是哪一段失败：SSH 连不上跳板机 / SSH 认证失败 / 跳板机到数据库不通。只有在最近几秒内有转发被跳板机拒绝、且驱动报的是连接类错误时，才会报“跳板机到数据库不通”（附原始错误）；SQL 错误原样显示。只读连接的两层保护在隧道连接上同样生效。
 - 对象树：连接 → 库 →（PostgreSQL 的 schema）→ 表 / 视图，可按表名筛选。右键菜单提供打开、查看结构、新建查询、清空表和删除表。
 - 表数据：分页、点击表头排序、WHERE 筛选、按单元格值筛选。可以直接编辑单元格、新增行、删除行，所有修改在一个事务里提交；任何一条语句影响的行数不是 1，就整体回滚。没有主键的表和视图只读（SQLite 的普通表可通过 rowid 编辑）。
 - 表结构：列、索引、外键和 DDL。
@@ -119,9 +124,9 @@ Redis 的只读检查在 `src/shared/redis.ts` 的 `checkReadonlyRedis`：只允
 src/
   shared/        主进程与界面共用：类型、IPC 接口、SQL 切分与安全检查
   main/          Electron 主进程
-    db/          驱动：mysql2（MySQL、Doris、SelectDB）/ pg / node:sqlite / Elasticsearch REST（无原生依赖），连接与会话管理
+    db/          驱动：mysql2（MySQL、Doris、SelectDB）/ pg / node:sqlite / Elasticsearch REST（无原生依赖），连接与会话管理，SSH 隧道（ssh2）
     ai/          Claude 客户端、上下文构建、带工具的流式对话循环、⌘K 内联生成
-    store.ts     连接、设置、历史（JSON 文件，敏感字段经钥匙串加密）
+    store.ts     连接、设置、历史、SSH 主机指纹（JSON 文件，敏感字段经钥匙串加密）
     ipc.ts       IPC 处理器、原生菜单与对话框
   preload/       contextBridge 暴露 window.api（sandbox + contextIsolation）
   renderer/      React 界面：对象树、标签页、虚拟滚动表格、CodeMirror 编辑器、AI 面板
@@ -142,6 +147,7 @@ npm run typecheck
 - `node e2e/smoke-extra.mjs` 测 Doris 和 Elasticsearch 的界面流程，会按当前在线的服务选择测试内容。
 - `node e2e/smoke-redis.mjs` 测 Redis 的界面流程（需要 `docker compose up -d redis`，只使用并会清空 db15）；`tests/redis.test.ts` 的集成用例同样只用 db15。
 - `node e2e/smoke-safety.mjs` 测生产连接保护（不依赖 docker）：生产 + 只读 SQLite 连接的徽标与色条、`DELETE` 被拒、表数据不可编辑，以及非只读生产连接上的写语句确认。
+- `node e2e/smoke-ssh.mjs` 测 SSH 隧道（不依赖 docker 和外部 SSH 服务）：脚本里起本地跳板机（ssh2 的 `Server`）和模拟的 Elasticsearch，新建经隧道的连接并测试成功、侧边栏列出索引、跳板机换密钥后“信任新指纹”，以及 SQLite 不显示 SSH 分组。`tests/ssh.test.ts` 同样用本地跳板机覆盖密码 / 密钥认证、认证失败、目标不可达、指纹变化、断开重连；docker 示例库在线时还会经隧道连 MySQL / PostgreSQL。
 - AI 测试使用本地模拟的 Messages API（SSE），不消耗真实额度。它覆盖：工具调用、写操作拦截、参数校验、用户确认与拒绝、中途停止、拒答、401、代理转发、无凭据。
 
 ## Agent 接入
@@ -152,7 +158,8 @@ npm run typecheck
 
 ## 已知限制（MVP）
 
-- 不支持 SSH 隧道、可视化建表/改表（可以让 AI 生成 DDL）、数据导入、ER 图。
+- SSH 隧道只支持一级跳板机，不读取 `~/.ssh/config` 和系统的 `known_hosts`；经隧道时 TLS 的 SNI（以及 Elasticsearch 的 Host 头）是 `127.0.0.1`，依赖 SNI / 域名路由的托管服务可能连不上：不只是 Elastic Cloud，也包括部分云上的 PostgreSQL / Redis 代理。
+- 不支持可视化建表/改表（可以让 AI 生成 DDL）、数据导入、ER 图。
 - Doris / SelectDB 只浏览 internal catalog；外部 catalog（Hive、Iceberg 等）可以在查询编辑器里用 `SWITCH catalog` 或 `catalog.db.table` 访问。
 - Elasticsearch 表数据分页受 `index.max_result_window`（默认 10000）限制。
 - MySQL 8 在未开启 SSL 时允许向服务器获取 RSA 公钥（`caching_sha2_password` 在服务器重启后需要）；对网络环境不放心时请开启 SSL。

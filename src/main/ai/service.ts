@@ -175,7 +175,7 @@ export class AiService {
   private async serverVersion(connectionId: string): Promise<string | undefined> {
     if (!this.versions.has(connectionId)) {
       try {
-        this.versions.set(connectionId, await this.deps.manager.driver(connectionId).serverVersion())
+        this.versions.set(connectionId, await (await this.deps.manager.ready(connectionId)).serverVersion())
       } catch {
         return undefined
       }
@@ -183,15 +183,21 @@ export class AiService {
     return this.versions.get(connectionId)
   }
 
-  private dialectOf(ctx: AiContext): DbType | undefined {
-    return ctx.connectionId ? this.deps.manager.driver(ctx.connectionId).type : undefined
+  /** 连接的方言；走 SSH 隧道且隧道建不起来时返回 undefined（之后的工具调用会给出具体原因） */
+  private async dialectOf(ctx: AiContext): Promise<DbType | undefined> {
+    if (!ctx.connectionId) return undefined
+    try {
+      return (await this.deps.manager.ready(ctx.connectionId)).type
+    } catch {
+      return undefined
+    }
   }
 
   /** 组装用户消息：上下文 +（库变化时）表结构 + 用户输入 */
   private async buildUserText(conv: Conversation | undefined, ctx: AiContext, text: string): Promise<string> {
     // 先取版本：MySQL 协议的连接在这一步识别实际引擎（Doris / SelectDB），之后的方言才准确
     const serverVersion = ctx.connectionId ? await this.serverVersion(ctx.connectionId) : undefined
-    const dialect = this.dialectOf(ctx)
+    const dialect = await this.dialectOf(ctx)
     const parts: string[] = []
     parts.push(
       contextBlock({

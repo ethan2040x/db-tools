@@ -95,6 +95,41 @@ export function connectionColor(c: { env?: ConnectionEnv; color?: string } | und
   return c.color || (c.env ? ENV_DEFAULT_COLOR[c.env] : undefined)
 }
 
+// ---------------- SSH 隧道 ----------------
+
+export type SshAuthMode = 'password' | 'key' | 'agent'
+
+export const SSH_DEFAULT_PORT = 22
+
+/** SSH 隧道配置（不含密码和口令）；旧数据没有该字段，视为未启用。SQLite 不适用。 */
+export interface SshConfig {
+  enabled: boolean
+  host: string
+  /** 默认 22 */
+  port?: number
+  user: string
+  /** password：密码；key：私钥文件（可带口令）；agent：使用 SSH_AUTH_SOCK 指向的 ssh-agent */
+  authMode: SshAuthMode
+  privateKeyPath?: string
+}
+
+/** 保存/编辑连接时的 SSH 配置。password / passphrase 为 undefined 表示“不修改已保存的值”，空串表示清除。 */
+export interface SshInput extends SshConfig {
+  password?: string
+  passphrase?: string
+}
+
+/** 发给渲染进程的 SSH 配置：密码和口令只给是否已保存 */
+export interface SshInfo extends SshConfig {
+  hasPassword: boolean
+  hasPassphrase: boolean
+}
+
+/** 连接是否需要走 SSH 隧道 */
+export function usesSshTunnel(c: { type: DbType; ssh?: { enabled?: boolean } }): boolean {
+  return c.type !== 'sqlite' && !!c.ssh?.enabled
+}
+
 /** 保存/编辑连接时使用。password 为 undefined 表示“不修改已保存的密码”。 */
 export interface ConnectionInput {
   id?: string
@@ -115,6 +150,8 @@ export interface ConnectionInput {
   color?: string
   /** 只读连接：主进程拒绝一切写操作 */
   readonly?: boolean
+  /** 经 SSH 跳板机连接；旧数据没有该字段，视为未启用 */
+  ssh?: SshInput
 }
 
 /** 发给渲染进程的连接信息（不含密码）。 */
@@ -132,6 +169,7 @@ export interface ConnectionInfo {
   env?: ConnectionEnv
   color?: string
   readonly?: boolean
+  ssh?: SshInfo
   hasPassword: boolean
 }
 

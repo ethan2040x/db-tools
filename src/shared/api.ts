@@ -33,6 +33,8 @@ export interface DbToolsApi {
     test(input: ConnectionInput): Promise<string>
     connect(id: string): Promise<string>
     disconnect(id: string): Promise<void>
+    /** 信任跳板机的新主机指纹（用户在连接对话框里确认后调用） */
+    trustHostKey(host: string, port: number | undefined, fingerprint: string): Promise<void>
   }
   db: {
     databases(connectionId: string): Promise<string[]>

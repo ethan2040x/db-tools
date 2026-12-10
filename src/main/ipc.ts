@@ -13,6 +13,7 @@ import type {
   TableRef,
   ThemeSetting
 } from '@shared/types'
+import { SSH_DEFAULT_PORT } from '@shared/types'
 import type { AppStore } from './store'
 import type { ConnectionManager } from './db/manager'
 import type { AiService } from './ai/service'
@@ -61,6 +62,11 @@ export function registerIpc({ store, manager, ai, conversations, mcp }: Deps): v
   handle('connections:test', (input: ConnectionInput) => manager.test(input))
   handle('connections:connect', (id: string) => manager.connect(id))
   handle('connections:disconnect', (id: string) => manager.disconnect(id))
+  // 用户在连接对话框里确认后，信任跳板机的新指纹（替换 known_hosts.json 里的记录）
+  handle('connections:trustHostKey', (host: string, port: number | undefined, fingerprint: string) => {
+    if (!host?.trim() || !/^SHA256:[A-Za-z0-9+/]+$/.test(fingerprint)) throw new Error('主机或指纹格式不正确')
+    store.setHostKey(host.trim(), port || SSH_DEFAULT_PORT, { fingerprint, addedAt: Date.now() })
+  })
 
   // ---------- 元数据与表数据 ----------
   handle('db:databases', (id: string) => manager.listDatabases(id))
@@ -68,7 +74,10 @@ export function registerIpc({ store, manager, ai, conversations, mcp }: Deps): v
   handle('db:objects', (id: string, db: string, schema?: string) => manager.listObjects(id, db, schema))
   handle('db:describe', (ref: TableRef) => manager.describeTable(ref))
   handle('db:snapshot', (id: string, db: string, force?: boolean) => manager.schemaSnapshot(id, db, force))
-  handle('db:defaultDatabase', (id: string) => manager.defaultDatabase(id))
+  handle('db:defaultDatabase', async (id: string) => {
+    await manager.ready(id)
+    return manager.defaultDatabase(id)
+  })
   handle('db:tableData', (req: TableDataRequest) => manager.tableData(req))
   handle('db:tableCount', (req: TableDataRequest) => manager.tableCount(req))
   handle('db:applyChanges', (req: ApplyChangesRequest) => manager.applyChanges(req))

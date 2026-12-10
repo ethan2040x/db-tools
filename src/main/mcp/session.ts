@@ -52,7 +52,7 @@ export class SessionMcp {
               if (!turn) return { content: [{ type: 'text' as const, text: '当前没有进行中的对话，工具不可用' }], isError: true }
               const id = `mcp_${randomUUID()}`
               // 注定被只读校验拒绝的语句不需要用户确认
-              const ask = name === 'run_readonly_query' && turn.confirmReadonly && !readonlyRejection(manager, turn.target, args)
+              const ask = name === 'run_readonly_query' && turn.confirmReadonly && !(await readonlyRejection(manager, turn.target, args))
               turn.emit({ type: 'tool_start', toolUseId: id, name, input: args, needsApproval: ask })
               const outcome = await runDbTool(manager, name, args, turn.target, { approve: ask ? () => turn.waitForApproval(id) : undefined })
               turn.emit({ type: 'tool_result', toolUseId: id, ok: outcome.ok, summary: outcome.summary, resultSet: outcome.resultSet })

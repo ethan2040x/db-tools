@@ -126,11 +126,12 @@ function parseInput<T>(schema: z.ZodType<T>, input: unknown): T {
  * 只读校验（不执行）。返回拒绝原因；参数不合法或没有连接时返回 null，交给 runDbTool 报错。
  * 供需要在执行前单独弹确认框的接入方式使用，避免让用户确认一条注定会被拒绝的语句。
  */
-export function readonlyRejection(manager: ConnectionManager, target: ToolTarget, input: unknown): string | null {
+export async function readonlyRejection(manager: ConnectionManager, target: ToolTarget, input: unknown): Promise<string | null> {
   const parsed = RunQueryInput.safeParse(input)
   if (!parsed.success || !target.connectionId) return null
   try {
-    const check = manager.driver(target.connectionId).checkReadonly(parsed.data.sql)
+    // 走 SSH 隧道的连接要先建好隧道才能拿到驱动
+    const check = (await manager.ready(target.connectionId)).checkReadonly(parsed.data.sql)
     return check.ok ? null : `已拒绝执行：${check.reason}`
   } catch {
     return null
@@ -148,7 +149,9 @@ export async function runDbTool(
   try {
     if (!target.connectionId) throw new ToolError(NO_CONNECTION)
     const connectionId = target.connectionId
-    const dialect = manager.driver(connectionId).type
+    // 走 SSH 隧道的连接先建好隧道，之后的同步调用（defaultDatabase 等）才可用
+    const driver = await manager.ready(connectionId)
+    const dialect = driver.type
     const currentDb = target.database || manager.defaultDatabase(connectionId) || ''
 
     switch (name) {
@@ -178,11 +181,11 @@ export async function runDbTool(
       }
       case 'run_readonly_query': {
         const args = parseInput(RunQueryInput, input)
-        const check = manager.driver(connectionId).checkReadonly(args.sql)
+        const check = driver.checkReadonly(args.sql)
         if (!check.ok) throw new ToolError(`已拒绝执行：${check.reason}`)
         if (opts.approve && !(await opts.approve({ sql: args.sql, purpose: args.purpose ?? undefined }))) throw new ToolError(DENIED)
         const started = performance.now()
-        const rs = await manager.driver(connectionId).runReadonly(args.database || currentDb, args.sql, UI_RESULT_ROWS)
+        const rs = await driver.runReadonly(args.database || currentDb, args.sql, UI_RESULT_ROWS)
         const ms = Math.round(performance.now() - started)
         return {
           ok: true,
