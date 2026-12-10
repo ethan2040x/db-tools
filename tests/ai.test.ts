@@ -122,7 +122,7 @@ beforeEach(() => {
     confirmReadonly: false,
     backend: 'api',
     agentKind: 'claude',
-    agents: { claude: { path: '', model: '' }, codex: { path: '', model: '' }, agy: { path: '', model: '' } }
+    agents: { claude: { path: '', model: '', effort: '' }, codex: { path: '', model: '', effort: '' }, agy: { path: '', model: '', effort: '' } }
   }
   service = new AiService({
     getConfig: () => config,
@@ -421,6 +421,16 @@ describe('编辑器内联生成（⌘K）', () => {
     expect(body.messages[0].content).toContain('选中的内容')
     expect(body.messages[0].content).toContain('需求：按城市统计用户')
     expect(body.tools).toBeUndefined()
+  })
+
+  it('输出达到长度上限（max_tokens）时提示输出被截断，不当作成功结果', async () => {
+    queue.push({ blocks: [{ type: 'text', text: "INSERT INTO users (name) VALUES ('a'), ('b" }], stop: 'max_tokens' })
+    await service.inline({ requestId: 'r2', instruction: '造数据', context: { connectionId: connId, database: 'main' } })
+    expect(inlineEvents.some((e) => e.type === 'delta')).toBe(true)
+    expect(inlineEvents.some((e) => e.type === 'done')).toBe(false)
+    const last = inlineEvents.at(-1)
+    expect(last).toMatchObject({ requestId: 'r2', type: 'error' })
+    expect(last?.type === 'error' && last.message).toContain('输出被截断')
   })
 })
 

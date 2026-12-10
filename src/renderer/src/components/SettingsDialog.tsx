@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import type { AgentKind, AiBackend, EffortSetting, McpStatus, SettingsPublic, ThemeSetting } from '@shared/types'
-import { AGENT_OPTIONS, MODEL_OPTIONS } from '@shared/types'
+import type { AgentChoice, AgentKind, AiBackend, EffortSetting, McpStatus, SettingsPublic, ThemeSetting } from '@shared/types'
+import { AGENT_EFFORT_OPTIONS, AGENT_MODEL_OPTIONS, AGENT_OPTIONS, MODEL_OPTIONS } from '@shared/types'
 import { api } from '../lib/api'
 import { errMsg, toast } from '../lib/util'
 import { useApp } from '../store'
@@ -16,6 +16,9 @@ export function SettingsDialog() {
   const [apiKey, setApiKey] = useState('')
   const [clearKey, setClearKey] = useState(false)
   const [customModel, setCustomModel] = useState(false)
+  // agent 的模型是否用自定义输入框（按 agent 分别记）；当前值不在候选里时总是用输入框
+  const [customAgentModel, setCustomAgentModel] = useState<Partial<Record<AgentKind, boolean>>>({})
+  const [dynamicModels, setDynamicModels] = useState<Partial<Record<AgentKind, AgentChoice[]>>>({})
   const [mcp, setMcp] = useState<McpStatus | null>(null)
 
   useEffect(() => {
@@ -24,6 +27,8 @@ export function SettingsDialog() {
       setApiKey('')
       setClearKey(false)
       setCustomModel(!MODEL_OPTIONS.some((m) => m.id === settings.ai.model))
+      setCustomAgentModel({})
+      void api.ai.agentModels().then(setDynamicModels, () => setDynamicModels({}))
       void api.mcp.status().then(setMcp, () => setMcp(null))
     }
   }, [open, settings])
@@ -34,6 +39,9 @@ export function SettingsDialog() {
   const agent = AGENT_OPTIONS.find((a) => a.id === ai.agentKind) ?? AGENT_OPTIONS[0]
   const agentCfg = ai.agents[agent.id]
   const setAgent = (patch: Partial<typeof agentCfg>) => setAi({ agents: { ...ai.agents, [agent.id]: { ...agentCfg, ...patch } } })
+  const agentModels = dynamicModels[agent.id]?.length ? dynamicModels[agent.id]! : AGENT_MODEL_OPTIONS[agent.id]
+  const agentModelCustom = !!customAgentModel[agent.id] || (!!agentCfg.model && !agentModels.some((m) => m.id === agentCfg.model))
+  const agentEfforts = AGENT_EFFORT_OPTIONS[agent.id]
   const copy = (text: string) => void api.ui.copyText(text).then(() => toast('已复制', 'success'))
 
   const save = async () => {
@@ -141,12 +149,51 @@ export function SettingsDialog() {
                   </div>
                   <div className="form-row">
                     <label>模型</label>
-                    <input
-                      className="input mono"
-                      placeholder={`留空使用 ${agent.label} 的默认模型`}
-                      value={agentCfg.model}
-                      onChange={(e) => setAgent({ model: e.target.value })}
-                    />
+                    <div className="form-inline">
+                      {agentModelCustom ? (
+                        <input
+                          className="input mono"
+                          style={{ flex: 1 }}
+                          data-testid="agent-model-input"
+                          placeholder={`填写模型 ID，留空使用 ${agent.label} 的默认模型`}
+                          value={agentCfg.model}
+                          onChange={(e) => setAgent({ model: e.target.value })}
+                        />
+                      ) : (
+                        <select
+                          className="select"
+                          style={{ flex: 1 }}
+                          data-testid="agent-model-select"
+                          value={agentCfg.model}
+                          onChange={(e) => setAgent({ model: e.target.value })}
+                        >
+                          <option value="">默认（跟随 agent）</option>
+                          {agentModels.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.label === m.id ? m.id : `${m.label}（${m.id}）`}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      <label className="form-inline muted" style={{ fontSize: 12 }}>
+                        <input
+                          type="checkbox"
+                          data-testid="agent-model-custom"
+                          checked={agentModelCustom}
+                          onChange={(e) => {
+                            setCustomAgentModel({ ...customAgentModel, [agent.id]: e.target.checked })
+                            // 退出自定义时，不在候选里的值回到「默认」
+                            if (!e.target.checked && !agentModels.some((m) => m.id === agentCfg.model)) setAgent({ model: '' })
+                          }}
+                        />{' '}
+                        自定义
+                      </label>
+                    </div>
+                    {agent.id === 'agy' && (
+                      <div className="hint">
+                        {dynamicModels.agy?.length ? '列表来自 Antigravity 最近一次建会话时返回的可用模型。' : '内置列表；和 Antigravity 建过一次会话后，这里改为它实际提供的模型。'}
+                      </div>
+                    )}
                   </div>
                 </>
               )}
@@ -204,23 +251,45 @@ export function SettingsDialog() {
               </div>
                 </>
               )}
-              <div className="form-row">
-                <label>思考深度</label>
-                <div className="segmented">
-                  {(
-                    [
-                      ['low', '快速'],
-                      ['medium', '均衡'],
-                      ['high', '深入']
-                    ] as [EffortSetting, string][]
-                  ).map(([v, label]) => (
-                    <button key={v} className={ai.effort === v ? 'on' : ''} onClick={() => setAi({ effort: v })}>
-                      {label}
-                    </button>
-                  ))}
+              {ai.backend === 'api' ? (
+                <div className="form-row">
+                  <label>思考深度</label>
+                  <div className="segmented" data-testid="effort-options">
+                    {(
+                      [
+                        ['low', '快速'],
+                        ['medium', '均衡'],
+                        ['high', '深入']
+                      ] as [EffortSetting, string][]
+                    ).map(([v, label]) => (
+                      <button key={v} className={ai.effort === v ? 'on' : ''} onClick={() => setAi({ effort: v })}>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="hint">越深入回答越仔细，但更慢、消耗的 token 更多。</div>
                 </div>
-                <div className="hint">越深入回答越仔细，但更慢、消耗的 token 更多。</div>
-              </div>
+              ) : (
+                // agent 不支持设置强度时整项不显示，不留无效开关
+                agentEfforts.length > 0 && (
+                  <div className="form-row">
+                    <label>思考深度</label>
+                    <div className="segmented" data-testid="effort-options">
+                      {[{ id: '', label: '默认' }, ...agentEfforts].map((o) => (
+                        <button key={o.id || 'default'} data-effort={o.id} className={agentCfg.effort === o.id ? 'on' : ''} onClick={() => setAgent({ effort: o.id })}>
+                          {o.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="hint">
+                      「默认」不向 {agent.label} 传强度参数，沿用它自己的配置。越高回答越仔细，但更慢、消耗的额度更多。
+                      {agent.id === 'agy'
+                        ? '对话进行中修改模型或思考深度后，Antigravity 会从新会话开始，之前的上下文不再保留。'
+                        : '对话进行中修改后，从下一条消息起生效，对话上下文保留。'}
+                    </div>
+                  </div>
+                )
+              )}
               <div className="form-row">
                 <label>HTTP 代理</label>
                 <input

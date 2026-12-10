@@ -91,6 +91,24 @@ INSERT INTO "notes" ("user_id", "body") VALUES (3, 'it''s update');`)
     expect(sqlite('INSERT INTO main.notes (body) VALUES (1)', 1).issues).toEqual([])
   })
 
+  it('输出被截断：括号没有闭合、字符串没有结束时报错，不显示校验通过', () => {
+    const paren = sqlite("INSERT INTO notes (user_id, body) VALUES (1, 'a'), (2, 'b'", 2)
+    expect(paren.issues).toContainEqual({ level: 'error', statement: 1, message: '括号没有闭合，AI 的输出可能被截断了' })
+    const str = sqlite("INSERT INTO notes (user_id, body) VALUES (1, 'a'), (2, 'b", 2)
+    expect(str.issues.map((i) => i.message)).toContain('字符串或引号没有结束，AI 的输出可能被截断了')
+    // 多条语句时标在最后一条上；前面完整的语句不受影响
+    const multi = sqlite("INSERT INTO notes (user_id) VALUES (1);\nINSERT INTO notes (user_id, body) VALUES (2, 'x", 2)
+    expect(multi.issues.find((i) => i.message.startsWith('字符串'))?.statement).toBe(2)
+    // MySQL 反斜杠转义：结尾是 \' 时字符串仍未结束；PostgreSQL 的 $$ 字符串同理
+    const my = checkTestDataSql("INSERT INTO orders (id, amount) VALUES (1, 'it\\')", 'mysql', { table: 'orders', database: 'shop' }, ['id', 'amount'], 1)
+    expect(my.issues.some((i) => i.message.startsWith('字符串'))).toBe(true)
+    const pg = checkTestDataSql('INSERT INTO app."Orders" (id, amount) VALUES (1, $$abc)', 'postgres', { table: 'Orders', schema: 'app' }, ['id', 'amount'], 1)
+    expect(pg.issues.some((i) => i.message.startsWith('字符串'))).toBe(true)
+    // 完整的语句、结尾是行注释、字符串里有括号，都不误报
+    expect(sqlite("INSERT INTO notes (user_id, body) VALUES (1, 'a(('), (2, 'it''s');\n-- 结束", 2).issues).toEqual([])
+    expect(checkTestDataSql("INSERT INTO orders (id, amount) VALUES (1, 'a\\'b')", 'mysql', { table: 'orders', database: 'shop' }, ['id', 'amount'], 1).issues).toEqual([])
+  })
+
   it('只在 SQL 类连接上提供', () => {
     expect(['mysql', 'postgres', 'sqlite', 'doris', 'selectdb'].every((t) => supportsTestData(t as never))).toBe(true)
     expect(supportsTestData('redis')).toBe(false)
@@ -148,6 +166,20 @@ describe('提示词构建', () => {
     expect(parsed.rows[0][0]).toHaveLength(201)
     expect(text).toContain('金额在 10 到 500 之间')
     expect(text).toContain('请输出恰好 20 行数据的 INSERT 语句')
+  })
+
+  it('外键键值不截断：超过 200 字符的整组跳过并注明，其余原样列出', () => {
+    const long = 'k'.repeat(201)
+    const text = buildTestDataPrompt({
+      ...base,
+      foreignKeys: [{ name: 'fk_code', columns: ['user_id'], refTable: '"users"', refColumns: ['code'], selfRef: false, values: [['A1'], [long], ['k'.repeat(200)]] }]
+    })
+    const block = /外键 fk_code[^\n]*\n```json\n(.*)\n```/.exec(text)!
+    expect(JSON.parse(block[1])).toEqual([['A1'], ['k'.repeat(200)]])
+    expect(block[0]).toContain('共 2 组')
+    expect(block[0]).toContain('另有 1 组键值超过 200 字符，没有列出，也不要使用')
+    expect(text).not.toContain('k'.repeat(201))
+    expect(block[1]).not.toContain('…')
   })
 
   it('未勾选参考现有数据时不带样例；补充说明截断到 1000 字符', () => {
@@ -252,7 +284,7 @@ beforeEach(() => {
     confirmReadonly: false,
     backend: 'api',
     agentKind: 'claude',
-    agents: { claude: { path: '', model: '' }, codex: { path: '', model: '' }, agy: { path: '', model: '' } }
+    agents: { claude: { path: '', model: '', effort: '' }, codex: { path: '', model: '', effort: '' }, agy: { path: '', model: '', effort: '' } }
   }
   service = new AiService({ getConfig: () => config, manager, connectionName: () => '示例库', emit: () => undefined, emitInline: (e) => events.push(e) })
 })

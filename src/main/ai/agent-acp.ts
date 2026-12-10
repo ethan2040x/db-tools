@@ -1,12 +1,13 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import { createInterface } from 'node:readline'
-import type { AiUsage } from '@shared/types'
+import type { AgentChoice, AiUsage } from '@shared/types'
 import { AgentError, type AgentTurnResult, type ChatEmit } from './events'
 import { isDbToolName } from './tools'
 
 // 最小的 ACP（Agent Client Protocol，v1）客户端：通过标准输入输出与 agent 进程交换 JSON-RPC。
-// 只实现本应用需要的部分：initialize、session/new、session/prompt、session/cancel，
+// 只实现本应用需要的部分：initialize、session/new、session/set_model、session/set_config_option、
+// session/prompt、session/cancel，
 // 以及 agent 发来的 session/update 通知和 session/request_permission 请求。
 // 不向 agent 提供文件读写和终端能力。
 
@@ -26,6 +27,8 @@ export interface AcpLaunch {
   loginHint: string
   mcp?: AcpMcpServer
   model?: string
+  /** 推理强度，通过会话配置项 thought_level 设置；留空不设置 */
+  effort?: string
 }
 
 type Json = Record<string, any>
@@ -45,6 +48,7 @@ export class AcpSession {
   private lastBlock: 'text' | 'thinking' | null = null
   private closed = false
   private exitError: Error | null = null
+  private models: AgentChoice[] = []
 
   private constructor(private readonly launch: AcpLaunch) {}
 
@@ -65,6 +69,11 @@ export class AcpSession {
 
   get alive(): boolean {
     return !this.closed
+  }
+
+  /** 建会话时 agent 返回的可用模型 */
+  get availableModels(): AgentChoice[] {
+    return this.models
   }
 
   private async open(): Promise<void> {
@@ -114,12 +123,27 @@ export class AcpSession {
     }
     this.sessionId = String(session.sessionId ?? '')
     if (!this.sessionId) throw new AgentError(`${launch.label} 没有返回会话`)
+    const available: Json[] = Array.isArray(session.models?.availableModels) ? session.models.availableModels : []
+    this.models = available
+      .filter((m) => typeof m?.modelId === 'string' && m.modelId)
+      .map((m) => ({ id: String(m.modelId), label: typeof m.name === 'string' && m.name ? m.name : String(m.modelId) }))
     if (launch.model) {
       try {
         await this.request('session/set_model', { sessionId: this.sessionId, modelId: launch.model })
       } catch (e) {
-        const available = (session.models?.availableModels ?? []).map((m: Json) => m.modelId).join('、')
-        throw new AgentError(`${launch.label} 无法切换到模型 ${launch.model}${available ? `。可用的模型：${available}` : `：${e instanceof Error ? e.message : e}`}`)
+        const ids = this.models.map((m) => m.id).join('、')
+        throw new AgentError(`${launch.label} 无法切换到模型 ${launch.model}${ids ? `。可用的模型：${ids}` : `：${e instanceof Error ? e.message : e}`}`)
+      }
+    }
+    // 先切模型再设强度：模型 id 里可能带着强度后缀，以单独设置的强度为准
+    if (launch.effort) {
+      const options: Json[] = Array.isArray(session.configOptions) ? session.configOptions : []
+      const option = options.find((o) => o?.category === 'thought_level') ?? options.find((o) => o?.id === 'thought_level')
+      if (!option?.id) throw new AgentError(`${launch.label} 不支持设置思考深度，请在「设置 → AI」中改为「默认」`)
+      try {
+        await this.request('session/set_config_option', { sessionId: this.sessionId, configId: option.id, value: launch.effort })
+      } catch (e) {
+        throw new AgentError(`${launch.label} 无法把思考深度设为 ${launch.effort}：${e instanceof Error ? e.message : e}`)
       }
     }
   }

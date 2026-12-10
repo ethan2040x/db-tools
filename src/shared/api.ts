@@ -1,4 +1,6 @@
 import type {
+  AgentChoice,
+  AgentKind,
   AiChatRequest,
   AiEvent,
   AiInlineEvent,
@@ -131,6 +133,8 @@ export interface DbToolsApi {
     approve(toolUseId: string, approved: boolean): Promise<void>
     inline(req: AiInlineRequest): Promise<void>
     cancelInline(requestId: string): Promise<void>
+    /** 建会话时 agent 实际返回的可用模型（目前只有 Antigravity）；还没建过会话的 agent 不在结果里 */
+    agentModels(): Promise<Partial<Record<AgentKind, AgentChoice[]>>>
     onEvent(cb: (e: AiEvent) => void): () => void
     onInline(cb: (e: AiInlineEvent) => void): () => void
   }

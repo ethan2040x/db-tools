@@ -209,6 +209,24 @@ function scanSpecial(text: string, i: number, dialect: SqlDialect): Segment | un
   return undefined
 }
 
+/**
+ * 文本是否停在没有结束的字符串、带引号的标识符或块注释里（模型输出被截断的典型形态）。
+ * 做法：在末尾补一个换行和分号再扫描，若某个字符串 / 注释吞掉了补上的内容，说明它在原文里没有结束。
+ */
+export function endsInsideQuote(sql: string, dialect: SqlDialect): boolean {
+  const probe = sql + '\n;'
+  for (let i = 0; i < sql.length; ) {
+    const seg = scanSpecial(probe, i, dialect)
+    if (!seg) {
+      i++
+      continue
+    }
+    if (seg.end > sql.length) return seg.kind !== 'line-comment'
+    i = seg.end
+  }
+  return false
+}
+
 /** 语句里是否有 MySQL 的可执行注释（`/*! … *\/`、`/*M! … *\/`，M 不区分大小写） */
 export function hasExecutableComment(sql: string, dialect: SqlDialect): boolean {
   if (dialect !== 'mysql') return false

@@ -202,6 +202,7 @@ export function registerIpc({ store, manager, ai, conversations, mcp, imports, i
     void ai.inline(req)
   })
   handle('ai:cancelInline', (id: string) => ai.cancelInline(id))
+  handle('ai:agentModels', () => ai.agentModels())
 
   // ---------- 原生界面 ----------
   handle('ui:contextMenu', (items: MenuItemSpec[]) => {

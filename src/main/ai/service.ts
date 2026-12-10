@@ -2,7 +2,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { AiChatRequest, AiContext, AiEvent, AiInlineEvent, AiInlineRequest, AiUsage, DatabaseAnnotations, DbType, ImportAssistRequest, TestDataRequest } from '@shared/types'
+import type { AgentChoice, AgentKind, AiChatRequest, AiContext, AiEvent, AiInlineEvent, AiInlineRequest, AiUsage, DatabaseAnnotations, DbType, ImportAssistRequest, TestDataRequest } from '@shared/types'
 import { stripCodeFence } from '@shared/sql'
 import { annotationKey } from '@shared/annotations'
 import { AI_SAMPLE_CELL_CHARS, clipSamples, clipText } from '@shared/importing'
@@ -117,8 +117,17 @@ export interface AiServiceDeps {
   history?: ConversationStore
 }
 
+/** 内联生成的输出被截断时的提示（⌘K、AI 生成备注、导入草稿、测试数据共用） */
+export const INLINE_TRUNCATED_MESSAGE = '输出被截断：AI 的输出达到长度上限，结果不完整。请缩小范围（例如减少行数、缩短需求）后重试'
+
 function backendKey(cfg: AiConfig): string {
   return cfg.backend === 'agent' ? `agent:${cfg.agentKind}` : 'api'
+}
+
+/** Antigravity 会话的启动参数签名：任何一项变化都要重开会话 */
+export function acpKeyOf(cfg: AiConfig): string {
+  const a = cfg.agents.agy
+  return JSON.stringify([a.path, a.model, a.effort ?? '', cfg.proxy])
 }
 
 function targetOf(ctx: AiContext): ToolTarget {
@@ -130,6 +139,8 @@ export class AiService {
   private approvals = new Map<string, (approved: boolean) => void>()
   private inlineAborts = new Map<string, AbortController>()
   private versions = new Map<string, string>()
+  /** 建会话时 agent 实际返回的可用模型（目前只有 Antigravity），只保存在内存里 */
+  private dynamicModels: Partial<Record<AgentKind, AgentChoice[]>> = {}
 
   private sessionMcp: SessionMcp
 
@@ -344,15 +355,27 @@ export class AiService {
       cwd: this.agentWorkdir(),
       loginHint: 'Antigravity 还没有登录或登录已过期：请在终端运行 agy 完成登录',
       mcp: mcp ? { name: SESSION_MCP_NAME, url: mcp.url, token: mcp.token } : undefined,
-      model: cfg.agents.agy.model.trim() || undefined
+      model: cfg.agents.agy.model.trim() || undefined,
+      effort: cfg.agents.agy.effort?.trim() || undefined
     }
+  }
+
+  private async startAcp(cfg: AiConfig, mcp: SessionMcpEndpoint | undefined): Promise<AcpSession> {
+    const session = await AcpSession.start(this.acpLaunch(cfg, mcp))
+    if (session.availableModels.length) this.dynamicModels.agy = session.availableModels
+    return session
+  }
+
+  /** 设置页的模型候选：agent 建会话时返回过可用模型的，用实际列表覆盖内置列表 */
+  agentModels(): Partial<Record<AgentKind, AgentChoice[]>> {
+    return { ...this.dynamicModels }
   }
 
   private async runAgent(conv: Conversation, req: AiChatRequest, cfg: AiConfig, abort: AbortController, emit: ChatEmit): Promise<void> {
     const kind = cfg.agentKind
-    // Antigravity 的上下文在常驻进程里；进程没了或启动参数变了，就从新会话开始
+    // Antigravity 的上下文在常驻进程里；进程没了或启动参数（路径、模型、推理强度、代理）变了，就从新会话开始
     if (kind === 'agy' && conv.acp) {
-      const key = JSON.stringify([cfg.agents.agy, cfg.proxy])
+      const key = acpKeyOf(cfg)
       if (!conv.acp.alive || conv.acpKey !== key) {
         conv.acp.dispose()
         conv.acp = undefined
@@ -398,8 +421,8 @@ export class AiService {
           })
         } else {
           if (!conv.acp) {
-            conv.acp = await AcpSession.start(this.acpLaunch(cfg, mcp))
-            conv.acpKey = JSON.stringify([cfg.agents.agy, cfg.proxy])
+            conv.acp = await this.startAcp(cfg, mcp)
+            conv.acpKey = acpKeyOf(cfg)
           }
           if (abort.signal.aborted) throw new AgentError('已停止')
           result = await conv.acp.prompt(prompt, emit, abort)
@@ -448,7 +471,7 @@ export class AiService {
       await runCodexTurn({ cfg, prompt, cwd, abort, ephemeral: true, emit })
       return out
     }
-    const session = await AcpSession.start(this.acpLaunch(cfg, undefined))
+    const session = await this.startAcp(cfg, undefined)
     try {
       await session.prompt(prompt, emit, abort)
       return out
@@ -628,6 +651,8 @@ export class AiService {
       stream.on('text', (delta) => emit({ type: 'delta', text: delta }))
       const message = await stream.finalMessage()
       if (message.stop_reason === 'refusal') throw new Error('模型拒绝了这个请求，可以换个说法再试')
+      // 输出达到长度上限：结果不完整（SQL 或 JSON 会断在半截），不当作成功结果交给界面
+      if (message.stop_reason === 'max_tokens') throw new Error(INLINE_TRUNCATED_MESSAGE)
       const out = message.content
         .filter((b): b is Anthropic.Beta.Messages.BetaTextBlock => b.type === 'text')
         .map((b) => b.text)

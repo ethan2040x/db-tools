@@ -1,5 +1,5 @@
 import { mkdirSync } from 'node:fs'
-import type { CanUseTool, Options, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import type { CanUseTool, EffortLevel, Options, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import type { AiUsage } from '@shared/types'
 import type { ConnectionManager } from '../db/manager'
 import type { AiConfig } from './client'
@@ -56,7 +56,8 @@ function oneLine(text: string, max = 200): string {
   return s.length > max ? s.slice(0, max) + '…' : s
 }
 
-function baseOptions(cfg: AiConfig, cwd: string, abort: AbortController, stderr: string[]): Options {
+/** 每轮共用的 SDK 选项；模型和推理强度取 agents.claude，留空则不传、由 Claude Code 自己决定 */
+export function baseOptions(cfg: AiConfig, cwd: string, abort: AbortController, stderr: string[]): Options {
   mkdirSync(cwd, { recursive: true })
   const custom = cfg.agents.claude.path.trim()
   const executable = findExecutable('claude', custom)
@@ -67,7 +68,7 @@ function baseOptions(cfg: AiConfig, cwd: string, abort: AbortController, stderr:
     // 找不到本机安装时留空，交给 SDK 使用随包附带的 Claude Code
     pathToClaudeCodeExecutable: executable,
     model: cfg.agents.claude.model.trim() || undefined,
-    effort: cfg.effort,
+    effort: (cfg.agents.claude.effort?.trim() || undefined) as EffortLevel | undefined,
     thinking: { type: 'adaptive', display: 'summarized' },
     // 关闭全部内置工具（Bash、读写文件、联网等），agent 只能使用下面注册的数据库工具
     tools: [],

@@ -214,7 +214,7 @@ beforeEach(() => {
     confirmReadonly: false,
     backend: 'api',
     agentKind: 'claude',
-    agents: { claude: { path: '', model: '' }, codex: { path: '', model: '' }, agy: { path: '', model: '' } }
+    agents: { claude: { path: '', model: '', effort: '' }, codex: { path: '', model: '', effort: '' }, agy: { path: '', model: '', effort: '' } }
   }
   service = new AiService({
     getConfig: () => config,

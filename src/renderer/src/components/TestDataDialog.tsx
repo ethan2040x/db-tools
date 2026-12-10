@@ -73,10 +73,12 @@ function TestDataPanel({ target }: { target: TestDataDialogTarget }) {
       api.ai.onInline((e) => {
         const cur = genRef.current
         if (!cur.requestId || e.requestId !== cur.requestId) return
-        if (e.type === 'delta') return setGen({ ...cur, text: cur.text + e.text })
-        if (e.type === 'error') return setGen({ ...cur, status: 'error', error: e.message })
+        // 函数式更新：同一次渲染前连续到达的多个事件都基于最新的状态，不会丢掉前一个 delta
+        const update = (fn: (g: typeof cur) => typeof cur) => setGen((g) => (g.requestId === e.requestId ? fn(g) : g))
+        if (e.type === 'delta') return update((g) => ({ ...g, text: g.text + e.text }))
+        if (e.type === 'error') return update((g) => ({ ...g, status: 'error', error: e.message }))
         setSql(e.sql)
-        setGen({ ...cur, status: 'done', text: e.sql })
+        update((g) => ({ ...g, status: 'done', text: e.sql }))
       }),
     []
   )

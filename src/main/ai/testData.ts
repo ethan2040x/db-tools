@@ -45,6 +45,11 @@ export interface TestDataPromptInput {
   samples?: TableSample[]
 }
 
+/** 外键键值不能截断（截断后加「…」会被模型当成真实键值）：有值超过长度上限的整组跳过 */
+function usableKey(row: CellValue[]): boolean {
+  return row.every((v) => !(typeof v === 'string' && v.length > TESTDATA_CELL_CHARS))
+}
+
 function clipCell(v: CellValue): CellValue {
   return typeof v === 'string' && v.length > TESTDATA_CELL_CHARS ? v.slice(0, TESTDATA_CELL_CHARS) + '…' : v
 }
@@ -191,7 +196,8 @@ function fkLine(fk: Pick<ForeignKeyInfo, 'name' | 'columns'> & { refTable: strin
 
 /**
  * 发给模型的用户消息。表结构、业务备注、键值、样例都放在代码块里并标明是数据；
- * 这里再截断一次（每个外键最多 50 组键值、每张表最多 5 行样例、每个值最多 200 字符、补充说明最多 1000 字符），不依赖调用方。
+ * 这里再截断一次（每个外键最多 50 组键值、每张表最多 5 行样例、样例每个值最多 200 字符、补充说明最多 1000 字符），不依赖调用方。
+ * 外键键值不截断：超过 200 字符的整组跳过。
  */
 export function buildTestDataPrompt(input: TestDataPromptInput): string {
   const out: string[] = [input.header, '']
@@ -206,13 +212,16 @@ export function buildTestDataPrompt(input: TestDataPromptInput): string {
   if (input.foreignKeys.length) {
     out.push('', '<foreign_keys>')
     for (const fk of input.foreignKeys) {
-      const values = fk.values.slice(0, TESTDATA_FK_VALUES).map((r) => r.map(clipCell))
+      const listed = fk.values.slice(0, TESTDATA_FK_VALUES)
+      const values = listed.filter(usableKey)
+      const skipped = listed.length - values.length
+      const skipNote = skipped ? `；另有 ${skipped} 组键值超过 ${TESTDATA_CELL_CHARS} 字符，没有列出，也不要使用` : ''
       if (fk.selfRef) {
         out.push(
-          `${fkLine(fk)}：引用的是这张表自己。可以引用本批数据里排在前面的行（这时要为这些行显式写出被引用列的值，且不能和现有值冲突），也可以用 NULL（列允许 NULL 时）；表里现有的值（${values.length} 组）：`
+          `${fkLine(fk)}：引用的是这张表自己。可以引用本批数据里排在前面的行（这时要为这些行显式写出被引用列的值，且不能和现有值冲突），也可以用 NULL（列允许 NULL 时）；表里现有的值（${values.length} 组${skipNote}）：`
         )
       } else {
-        out.push(`${fkLine(fk)}：外键列只能取下面这些现有值（每组与被引用列对齐，共 ${values.length} 组）${fk.values.length >= TESTDATA_FK_VALUES ? `，只列出了前 ${TESTDATA_FK_VALUES} 组` : ''}：`)
+        out.push(`${fkLine(fk)}：外键列只能取下面这些现有值（每组与被引用列对齐，共 ${values.length} 组）${fk.values.length >= TESTDATA_FK_VALUES ? `，只列出了前 ${TESTDATA_FK_VALUES} 组` : ''}${skipNote}：`)
       }
       out.push(fenced(JSON.stringify(values), 'json'))
     }

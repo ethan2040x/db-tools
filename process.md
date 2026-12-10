@@ -2,9 +2,9 @@
 
 ## 当前快照
 
-### 进行中
+E02 全部 12 张卡已结束：8 张已完成，4 张有遗留（E02-02、E02-08、E02-10、E02-11），没有阻塞或失败。遗留项见各卡开发日志。
 
-- **E02-12 Agent 的模型与推理强度选择** · 状态：进行中 · 档位：轻量流程 · 实现升档：否 · 含 E02-09 评审遗留的顺带处理 · 启动基线：`M package.json`（存量 icon 脚本一行）、`?? .serena/`、`?? build/`、`?? scripts/make-icon.mjs`（均不纳入）· 启动：2026-12-10
+- **E02-12 Agent 的模型与推理强度选择** · 状态：已完成 · 档位：轻量流程 · 一轮实现 · 改动：agent 模型下拉 + 自定义、按 agent 保存推理强度（空值不传参）、Antigravity 经 ACP 设置强度并用实际返回的模型列表；并处理了 E02-09 的评审遗留 · 验证：typecheck / vitest 516 通过 1 既有跳过 / build / `e2e/smoke-agent-settings.mjs` 全过 · 评审：APPROVE · 已提交：见 git log `feat(E02-12)` · 日志：`docs/development/log/E02-12-agent-model-effort.md`
 
 - **E02-11 结构对比与同步** · 状态：有遗留（DONE_WITH_CONCERNS）· 档位：轻量流程 · 四轮实现（超上限后主控裁定继续做最后一处小修）· 改动：`schema-diff.ts` / `schema-sync.ts`（规范化、差异、同步脚本）、`schemaLoad`、结构对比标签页、三个驱动的 `describeTable` 补元数据；并修了 `checkReadonlySql` 的两处存量缺口（PostgreSQL 的 `\r` 行结束、MySQL `--` 后的 Unicode 空白）· 验证：typecheck / vitest 499 通过 1 既有跳过 / build / `e2e/smoke-schema-diff.mjs` 全过 · 评审：三次评审的问题均已修，收尾修复未再评审 · 遗留见日志 · 已提交：见 git log `feat(E02-11)` · 日志：`docs/development/log/E02-11-schema-diff.md` · 下一张：E02-12
 

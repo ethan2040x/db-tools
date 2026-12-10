@@ -1,5 +1,5 @@
 // AI 生成测试数据：常量与生成结果的本地校验（纯函数，界面和测试共用）
-import { hasExecutableComment, splitStatements, tokenize, type SqlToken } from './sql'
+import { endsInsideQuote, hasExecutableComment, splitStatements, tokenize, type SqlToken } from './sql'
 import type { DbType, SqlDialect } from './types'
 import { sqlDialect } from './types'
 
@@ -81,6 +81,10 @@ export function checkTestDataSql(sql: string, dialect: SqlDialect, target: TestD
     res.issues.push({ level: 'error', message: '没有可执行的 SQL 语句' })
     return res
   }
+  // 模型输出被截断的典型形态：字符串没有结束、括号没有闭合
+  if (endsInsideQuote(sql, dialect)) {
+    res.issues.push({ level: 'error', statement: stmts.length, message: '字符串或引号没有结束，AI 的输出可能被截断了' })
+  }
   const unknownColumns = new Set<string>()
   stmts.forEach((s, idx) => {
     const n = idx + 1
@@ -93,6 +97,8 @@ export function checkTestDataSql(sql: string, dialect: SqlDialect, target: TestD
       return
     }
     const tokens = tokenize(s.sql, dialect)
+    const opened = tokens.reduce((d, t) => (t.kind !== 'punct' ? d : t.text === '(' ? d + 1 : t.text === ')' ? d - 1 : d), 0)
+    if (opened > 0) res.issues.push({ level: 'error', statement: n, message: '括号没有闭合，AI 的输出可能被截断了' })
     // 去掉末尾的分号
     while (tokens.length && tokens[tokens.length - 1].text === ';') tokens.pop()
     let i = 0

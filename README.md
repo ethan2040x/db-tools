@@ -89,8 +89,8 @@ AI 驱动的 macOS 数据库管理工具。支持 MySQL、PostgreSQL、SQLite、
 - 表数据页的“AI 分析 / AI 写条件”，以及对象树右键的“AI 解读这张表”。
 - **业务备注随结构发给 AI**：发给模型的表结构里，表和列的备注紧跟在数据库注释后面，写成 `[用户备注: …]` 以标明来源；`describe_table` / `list_tables`（包括对外 MCP 服务）的返回同样带上备注。改了备注后，同一对话的下一轮会重新发送结构；表太多需要精简结构时，优先保留备注。
 - **AI 生成测试数据**：对象树右键表「AI 生成测试数据…」（MySQL、PostgreSQL、SQLite、Doris、SelectDB）。可选行数（默认 20，最多 200）、补充说明（最多 1000 字符，如「金额在 10 到 500 之间」「用中文姓名」）、是否参考现有数据的取值。模型按表结构（列、类型、主键、唯一约束、非空、默认值、外键、业务备注）输出 INSERT 语句，流式显示在预览框里（与 ⌘K 共用内联生成通道），可以「复制」「插入编辑器」「重新生成」；「执行」把语句放进新的查询页，走查询页已有的执行流程（危险语句和生产环境的确认）。
-  - 外键：生成前主进程用只读查询取出每张被引用表最多 50 个不同的键值，一并交给模型；被引用的表为空时不调用模型，直接提示先为那张表生成数据。表引用自己（自引用外键）时允许为空表生成，模型可以引用本批前面的行或用 NULL。
-  - 本地校验（不修改语句，只列出问题）：每条语句是否都是写入目标表的 INSERT（表名比较处理引号和库 / schema 限定）、列名是否存在、每行值的个数、总行数（多行 VALUES 逐行数）是否与要求相符。DELETE、UPDATE、DDL、`INSERT … SELECT`、`REPLACE`、`ON DUPLICATE KEY UPDATE`、`ON CONFLICT … DO UPDATE` 等非 INSERT 写法标红；这时或写到了别的表时，「执行」会先弹确认。
+  - 外键：生成前主进程用只读查询取出每张被引用表最多 50 个不同的键值，一并交给模型；被引用的表为空时不调用模型，直接提示先为那张表生成数据。表引用自己（自引用外键）时允许为空表生成，模型可以引用本批前面的行或用 NULL。键值不截断：有值超过 200 字符的那组键直接跳过，并在提示词里注明跳过了几组。
+  - 本地校验（不修改语句，只列出问题）：每条语句是否都是写入目标表的 INSERT（表名比较处理引号和库 / schema 限定）、列名是否存在、每行值的个数、总行数（多行 VALUES 逐行数）是否与要求相符；括号没有闭合、字符串或引号没有结束（模型输出被截断的典型形态）时报错。DELETE、UPDATE、DDL、`INSERT … SELECT`、`REPLACE`、`ON DUPLICATE KEY UPDATE`、`ON CONFLICT … DO UPDATE` 等非 INSERT 写法标红；这时或写到了别的表时，「执行」会先弹确认。
   - 生产环境连接上打开前先警告；只读连接上「执行」置灰，只能生成和复制。
 - **结构对比与同步**：侧边栏顶部的「结构对比」按钮打开对比页，选源和目标（连接 + 库，PostgreSQL 还要选 schema）后点「对比」，列出把目标同步成源需要的改动。只支持同一种数据库之间的对比（按实际引擎：MySQL、PostgreSQL、SQLite）；Doris / SelectDB、Elasticsearch、Redis 在下拉框里置灰并说明原因。源和目标是同一个库时只提示、不报错。
   - 读取结构由主进程一次读完一个库 / schema 的全部表（只用列表和表结构这类只读的元数据接口），同时最多读 4 张表，显示进度，可以取消；某张表在任一侧读取失败时，两侧的同名表都不参与对比，列在左侧「无法对比」分组里、不可勾选（不会因此生成建表或删表语句），其余表照常对比。
@@ -129,7 +129,8 @@ npm run dist         # 生成 .dmg
 打开 设置（⌘,）→ AI，填写 Claude API Key（在 [Claude Console](https://platform.claude.com) 创建）。也可以不填，应用会依次尝试环境变量 `ANTHROPIC_API_KEY` 和 `ant auth login` 的登录凭据。
 
 - 模型默认 `claude-opus-5-5`，可改为 Sonnet / Haiku / Fable，或填写自定义模型名。
-- “思考深度”对应 API 的 `effort` 参数（low / medium / high）。
+- “思考深度”对应 API 的 `effort` 参数（low / medium / high）。这个全局设置只用于 API 后端；本机 Agent 的思考深度按 agent 单独设置（见「Agent 接入」）。
+- ⌘K、AI 生成备注、导入草稿、生成测试数据这类一次性生成，输出达到长度上限被截断时直接提示「输出被截断」，不把半截结果当成功结果交给界面。
 - 网络：没有配置代理时跟随 macOS 系统代理；也可以填写 HTTP 代理（如 `http://127.0.0.1:7890`）或自定义 Base URL。
 - 直连官方 API 时会启用服务端拒答回退（`fallbacks: "default"`）：主模型因安全策略拒答时，由 API 自动换用备用模型。使用自定义 Base URL 时不发送这个参数。
 
@@ -201,11 +202,15 @@ npm run typecheck
 - `node e2e/smoke-import.mjs` 测数据导入（不依赖 docker）：把带引号内换行的 CSV 导入 SQLite 示例库的 users 表（AI 建议映射，模拟 API），以及把 NDJSON 导入为新表（AI 生成建表语句；先用已存在的表名触发准备阶段失败，验证可以返回上一步修改后重新开始），检查行数和发给模型的样例不超过 5 行。`tests/import.test.ts` 覆盖 CSV / JSON 解析、GBK、类型推断与转换、名称匹配、参数个数上限分批、建表语句检查，以及 SQLite 上的完整导入（成功、整体回滚、跳过出错的行、取消、退出时中止、只读连接和非对话框路径被拒、编码错误中止、大整数、一列空行）；docker 示例库在线时还会在 MySQL / PostgreSQL 上建 `imp_` 开头的临时表各跑一遍，结束后删除，其中包括 MyISAM 表的两种模式、服务器 sql_mode 不严格时坏值仍报错、表被另一条连接锁住时的硬取消（含带主键的 PostgreSQL 表在准备阶段被锁住时取消和超时）、PostgreSQL 延迟约束导致 COMMIT 失败，以及 `CREATE TABLE … AS WITH … DELETE` 被拒且源表行数不变。
 - `node e2e/smoke-testdata.mjs` 测 AI 生成测试数据（不依赖 docker）：为 SQLite 示例库带外键的 notes 表生成数据（模拟 API，请求带外键候选值和不超过 5 行样例）、本地校验通过、插入编辑器并执行后行数增加；生成结果含 DELETE 时标红、「执行」先确认；生产 + 只读连接打开前警告、「执行」置灰。`tests/testData.test.ts` 覆盖本地校验（各方言的限定名与引号、非 INSERT 写法、行数与列名）、提示词构建的各项上限，以及用模拟 API 跑通一次生成并把 SQL 在示例库上执行、被引用表为空时不调用模型、自引用外键、行数与补充说明上限。
 - `node e2e/smoke-schema-diff.mjs` 测结构对比（不依赖 docker）：两个 SQLite 文件的对比，左侧分组计数、右侧并排差异、危险项默认不勾选、勾选后的警告、生成脚本在新查询页里打开且目标文件未被修改、「AI 审阅」的请求体带差异摘要和脚本，以及 Redis 连接在下拉框里置灰、同一个库只提示。`tests/schemaDiff.test.ts` 覆盖规范化规则、各类差异、三种方言的脚本生成、依赖顺序、危险操作默认不勾选和审阅提问的上限；`tests/schemaDiff.db.test.ts` 在 SQLite 上跑同步往返、读取失败与取消，docker 示例库在线时在 MySQL（`sd_` 开头的临时库）和 PostgreSQL（`sd_` 开头的临时 schema）上各做一遍「制造差异 → 生成脚本（含危险项）→ 在目标执行 → 再次对比无差异」，以及同样建表语句零差异、示例库同步到空库后零差异，结束后删除临时库 / schema。
-- AI 测试使用本地模拟的 Messages API（SSE），不消耗真实额度。它覆盖：工具调用、写操作拦截、参数校验、用户确认与拒绝、中途停止、拒答、401、代理转发、无凭据。
+- AI 测试使用本地模拟的 Messages API（SSE），不消耗真实额度。它覆盖：工具调用、写操作拦截、参数校验、用户确认与拒绝、中途停止、拒答、401、代理转发、无凭据，以及内联生成被截断（max_tokens）时的提示。
+- `node e2e/smoke-agent-settings.mjs` 测 agent 的模型与思考深度设置（不依赖 docker，Antigravity 用 `tests/fixtures/fake-acp-agent.mjs` 模拟，不联网）：切换 agent 时模型和强度的选项随之变化、「自定义」填任意模型 ID、保存后重启再打开值还在、API 后端仍是三档，以及和模拟的 Antigravity 建会话后模型列表改用它返回的可用模型、强度通过 `thought_level` 传过去。`tests/agentSettings.test.ts` 覆盖旧设置文件的读取与保存往返、各 agent 档位都在其可接受范围内、Codex 启动参数和 Claude Code SDK 选项的传参、Antigravity 的强度设置与会话重开判断。
 
 ## Agent 接入
 
 - 设置 → AI → 接入方式选“本机 Agent”，可用本机已登录的 Claude Code、Codex、Antigravity（agy）代替 API Key，不需要另配 Key。agent 只能通过应用提供的三个只读工具访问数据库。
+- 模型：下拉选择「默认（跟随 agent）」或内置的候选，勾选「自定义」可以填任意模型 ID。Claude Code 的候选与 API 后端是同一批模型；Codex 的候选取自 codex-cli 的模型目录；Antigravity 先显示内置列表，和它建过一次会话后改用它实际返回的可用模型（只保存在内存里，重启应用后回到内置列表）。
+- 思考深度：按 agent 分别保存在 `settings.json` 的 `agents.<kind>.effort`，「默认」（空值）表示不向 agent 传强度参数，沿用它自己的配置。档位按 agent 不同：Claude Code 为 low / medium / high / xhigh / max（Claude Agent SDK 的 `effort`）；Codex 为 low / medium / high / xhigh / max（`-c model_reasoning_effort=…`）；Antigravity 为 low / medium / high / xhigh（ACP 会话配置项 `thought_level`，xhigh 只有部分模型提供，选了模型不支持的档位会提示错误）。旧的设置文件没有这一项时按「默认」处理，不需要迁移。
+- 对话进行中改模型或思考深度：Claude Code、Codex 从下一条消息起生效，对话上下文保留；Antigravity 的上下文在常驻的会话进程里，路径、模型、思考深度或代理一变就从新会话开始，之前的上下文丢失。
 - 设置 → MCP 服务：开启后，本机其他 agent 可通过 MCP（http://127.0.0.1:7797/mcp，Bearer 令牌）列出连接、查看结构、执行只读查询；设置页提供 claude / codex / agy 的一键配置命令。
 - 真实 agent 集成测试默认跳过：DBTOOLS_AGENT_E2E=claude,codex,agy npx vitest run tests/agent.e2e.test.ts（会消耗各自账号额度）。
 

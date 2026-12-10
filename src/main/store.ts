@@ -92,9 +92,9 @@ const DEFAULT_SETTINGS: StoredSettings = {
     backend: 'api',
     agentKind: 'claude',
     agents: {
-      claude: { path: '', model: '' },
-      codex: { path: '', model: '' },
-      agy: { path: '', model: '' }
+      claude: { path: '', model: '', effort: '' },
+      codex: { path: '', model: '', effort: '' },
+      agy: { path: '', model: '', effort: '' }
     }
   },
   mcp: { enabled: false, port: 7797 },

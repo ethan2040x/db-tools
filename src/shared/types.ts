@@ -457,6 +457,8 @@ export interface AgentSettings {
   path: string
   /** 模型；留空使用 agent 自己的默认模型 */
   model: string
+  /** 推理强度；留空（旧设置文件里没有这一项时也按空处理）表示不向 agent 传强度参数 */
+  effort: string
 }
 
 export const AGENT_OPTIONS: { id: AgentKind; label: string; command: string; available: boolean }[] = [
@@ -464,6 +466,39 @@ export const AGENT_OPTIONS: { id: AgentKind; label: string; command: string; ava
   { id: 'codex', label: 'Codex', command: 'codex', available: true },
   { id: 'agy', label: 'Antigravity（agy）', command: 'agy', available: true }
 ]
+
+export interface AgentChoice {
+  id: string
+  label: string
+}
+
+/**
+ * 各 agent 接受的推理强度档位（不含「默认」）；为空表示该 agent 不能设置强度，界面不显示这一项。
+ * Claude Code：Claude Agent SDK 的 EffortLevel；Codex：codex-cli 的 model_reasoning_effort 里可见模型都支持的档位；
+ * Antigravity：ACP 会话配置项 thought_level 的取值（xhigh 只有部分模型提供）。
+ */
+export const AGENT_EFFORT_OPTIONS: Record<AgentKind, AgentChoice[]> = {
+  claude: [
+    { id: 'low', label: '低' },
+    { id: 'medium', label: '中' },
+    { id: 'high', label: '高' },
+    { id: 'xhigh', label: '很高' },
+    { id: 'max', label: '最高' }
+  ],
+  codex: [
+    { id: 'low', label: '低' },
+    { id: 'medium', label: '中' },
+    { id: 'high', label: '高' },
+    { id: 'xhigh', label: '很高' },
+    { id: 'max', label: '最高' }
+  ],
+  agy: [
+    { id: 'low', label: '低' },
+    { id: 'medium', label: '中' },
+    { id: 'high', label: '高' },
+    { id: 'xhigh', label: '很高' }
+  ]
+}
 
 export interface McpSettingsPublic {
   enabled: boolean
@@ -516,6 +551,26 @@ export const MODEL_OPTIONS = [
   { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5（最快）' },
   { id: 'claude-fable-5-2', label: 'Claude Fable 5.2（最强）' }
 ]
+
+/**
+ * 各 agent 的模型候选（内置静态列表）。界面另加「默认（跟随 agent）」和「自定义」两项。
+ * Claude Code 与 API 后端用同一批模型 id；Codex 取自本机 codex-cli 的模型目录里可见的模型；
+ * Antigravity 取自 `agy acp` 建会话时返回的 availableModels，建过会话后界面改用实际返回的列表。
+ */
+export const AGENT_MODEL_OPTIONS: Record<AgentKind, AgentChoice[]> = {
+  claude: MODEL_OPTIONS.map((m) => ({ id: m.id, label: m.label.replace(/（.*）$/, '') })),
+  codex: [
+    { id: 'gpt-6-luna', label: 'GPT-6-Luna' },
+    { id: 'gpt-5.6-luna', label: 'GPT-5.6-Luna' }
+  ],
+  agy: [
+    { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+    { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' },
+    { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
+    { id: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)' },
+    { id: 'claude-sonnet-5-5-medium', label: 'Claude Sonnet 5.5 (Medium)' }
+  ]
+}
 
 // ---------------- AI ----------------
 

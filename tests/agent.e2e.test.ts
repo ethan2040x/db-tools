@@ -39,7 +39,7 @@ function setup(kind: AgentKind, confirmReadonly = false) {
     confirmReadonly,
     backend: 'agent',
     agentKind: kind,
-    agents: { claude: { path: '', model: '' }, codex: { path: '', model: '' }, agy: { path: '', model: '' } }
+    agents: { claude: { path: '', model: '', effort: 'low' }, codex: { path: '', model: '', effort: 'low' }, agy: { path: '', model: '', effort: 'low' } }
   }
   const service = new AiService({
     getConfig: () => config,

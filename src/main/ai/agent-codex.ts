@@ -39,6 +39,24 @@ function tail(lines: string[], max = 300): string {
   return s.length > max ? '…' + s.slice(-max) : s
 }
 
+/** codex exec 的命令行参数；模型和推理强度取 agents.codex，留空则不加对应参数、由 Codex 自己的配置决定 */
+export function codexArgs(p: Pick<CodexTurn, 'cfg' | 'resume' | 'mcp' | 'ephemeral'>): string[] {
+  const args = ['exec']
+  if (p.resume) args.push('resume')
+  args.push('--json', '--skip-git-repo-check', '-c', 'sandbox_mode="read-only"')
+  const effort = p.cfg.agents.codex.effort?.trim()
+  if (effort) args.push('-c', `model_reasoning_effort=${toml(effort)}`)
+  if (p.ephemeral) args.push('--ephemeral')
+  const model = p.cfg.agents.codex.model.trim()
+  if (model) args.push('-m', model)
+  if (p.mcp) {
+    args.push('-c', `mcp_servers.${p.mcp.name}.url=${toml(p.mcp.url)}`, '-c', `mcp_servers.${p.mcp.name}.bearer_token_env_var=${toml(TOKEN_ENV)}`)
+  }
+  if (p.resume) args.push(p.resume)
+  args.push('-') // 提示词从标准输入传入，避免命令行长度限制
+  return args
+}
+
 export async function runCodexTurn(p: CodexTurn): Promise<AgentTurnResult> {
   const custom = p.cfg.agents.codex.path.trim()
   const executable = findExecutable('codex', custom)
@@ -51,18 +69,7 @@ export async function runCodexTurn(p: CodexTurn): Promise<AgentTurnResult> {
   }
   mkdirSync(p.cwd, { recursive: true })
 
-  const args = ['exec']
-  if (p.resume) args.push('resume')
-  args.push('--json', '--skip-git-repo-check', '-c', 'sandbox_mode="read-only"', '-c', `model_reasoning_effort=${toml(p.cfg.effort)}`)
-  if (p.ephemeral) args.push('--ephemeral')
-  const model = p.cfg.agents.codex.model.trim()
-  if (model) args.push('-m', model)
-  if (p.mcp) {
-    args.push('-c', `mcp_servers.${p.mcp.name}.url=${toml(p.mcp.url)}`, '-c', `mcp_servers.${p.mcp.name}.bearer_token_env_var=${toml(TOKEN_ENV)}`)
-  }
-  if (p.resume) args.push(p.resume)
-  args.push('-') // 提示词从标准输入传入，避免命令行长度限制
-
+  const args = codexArgs(p)
   const child = spawn(executable, args, {
     cwd: p.cwd,
     env: { ...childEnv(p.cfg.proxy), ...(p.mcp ? { [TOKEN_ENV]: p.mcp.token } : {}) },

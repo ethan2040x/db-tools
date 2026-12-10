@@ -92,6 +92,7 @@ const api: DbToolsApi = {
     approve: (toolUseId, approved) => call('ai:approve', toolUseId, approved),
     inline: (req) => call('ai:inline', req),
     cancelInline: (id) => call('ai:cancelInline', id),
+    agentModels: () => call('ai:agentModels'),
     onEvent: (cb) => subscribe<AiEvent>('ai:event', cb),
     onInline: (cb) => subscribe<AiInlineEvent>('ai:inline', cb)
   },
