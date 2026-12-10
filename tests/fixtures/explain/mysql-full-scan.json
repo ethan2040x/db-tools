@@ -1,0 +1,29 @@
+{
+  "query_block": {
+    "select_id": 1,
+    "cost_info": {
+      "query_cost": "101.25"
+    },
+    "table": {
+      "table_name": "orders",
+      "access_type": "ALL",
+      "rows_examined_per_scan": 1000,
+      "rows_produced_per_join": 200,
+      "filtered": "20.00",
+      "cost_info": {
+        "read_cost": "81.25",
+        "eval_cost": "20.00",
+        "prefix_cost": "101.25",
+        "data_read_per_join": "6K"
+      },
+      "used_columns": [
+        "id",
+        "user_id",
+        "status",
+        "total_amount",
+        "created_at"
+      ],
+      "attached_condition": "(`shop`.`orders`.`status` = 'paid')"
+    }
+  }
+}

@@ -1,0 +1,30 @@
+[
+  {
+    "Plan": {
+      "Node Type": "Bitmap Heap Scan",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Relation Name": "orders",
+      "Alias": "orders",
+      "Startup Cost": 4.31,
+      "Total Cost": 16.24,
+      "Plan Rows": 5,
+      "Plan Width": 37,
+      "Recheck Cond": "(user_id = 42)",
+      "Plans": [
+        {
+          "Node Type": "Bitmap Index Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Index Name": "idx_orders_user",
+          "Startup Cost": 0,
+          "Total Cost": 4.31,
+          "Plan Rows": 5,
+          "Plan Width": 0,
+          "Index Cond": "(user_id = 42)"
+        }
+      ]
+    }
+  }
+]

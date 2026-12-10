@@ -1,0 +1,55 @@
+[
+  {
+    "Plan": {
+      "Node Type": "Hash Join",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Join Type": "Inner",
+      "Startup Cost": 7.5,
+      "Total Cost": 31.55,
+      "Plan Rows": 1634,
+      "Plan Width": 16,
+      "Inner Unique": false,
+      "Hash Cond": "((a.city)::text = (b.city)::text)",
+      "Plans": [
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "users",
+          "Alias": "a",
+          "Startup Cost": 0,
+          "Total Cost": 5.5,
+          "Plan Rows": 49,
+          "Plan Width": 15,
+          "Filter": "(id < 50)"
+        },
+        {
+          "Node Type": "Hash",
+          "Parent Relationship": "Inner",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Startup Cost": 5,
+          "Total Cost": 5,
+          "Plan Rows": 200,
+          "Plan Width": 15,
+          "Plans": [
+            {
+              "Node Type": "Seq Scan",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Relation Name": "users",
+              "Alias": "b",
+              "Startup Cost": 0,
+              "Total Cost": 5,
+              "Plan Rows": 200,
+              "Plan Width": 15
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

@@ -1,0 +1,24 @@
+{
+  "query_block": {
+    "select_id": 1,
+    "table": {
+      "update": true,
+      "table_name": "orders",
+      "access_type": "range",
+      "possible_keys": [
+        "idx_user"
+      ],
+      "key": "idx_user",
+      "used_key_parts": [
+        "user_id"
+      ],
+      "key_length": "8",
+      "ref": [
+        "const"
+      ],
+      "rows_examined_per_scan": 5,
+      "filtered": "100.00",
+      "attached_condition": "(`shop`.`orders`.`user_id` = 3)"
+    }
+  }
+}

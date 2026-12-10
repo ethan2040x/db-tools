@@ -21,7 +21,8 @@ import {
   Braces,
   Star,
   Table2,
-  ChartColumn
+  ChartColumn,
+  ListTree
 } from 'lucide-react'
 import type { DbType, SchemaSnapshot, SqlDialect, StatementResult } from '@shared/types'
 import { DB_TYPE_LABEL, isSingleDatabase, sqlDialect } from '@shared/types'
@@ -29,6 +30,7 @@ import { findDangerousStatements, firstKeyword, statementAt } from '@shared/sql'
 import { esRequestAt, findDangerousEs, formatEsConsole, splitEsRequests } from '@shared/es'
 import { findDangerousRedis, formatRedis, redisChangesKeyspace, redisCommandAt } from '@shared/redis'
 import { findWriteStatements, shortStatement } from '@shared/readonly'
+import { buildDiagnosisPrompt, explainSupport, supportsAnalyze, type ParsedPlan } from '@shared/explain'
 import { api } from '../lib/api'
 import { commands, errMsg, formatDuration, toCsv, toJson, toTsv, toast, uid } from '../lib/util'
 import { registerContext, useApp, type Tab } from '../store'
@@ -38,6 +40,7 @@ import { DataGrid } from '../components/DataGrid'
 import { ProdBadge } from '../components/EnvBadge'
 import { QueryLibrary, SnippetDialog, newSnippetDraft, type SnippetDraft } from '../components/QueryLibrary'
 import { ResultChart } from '../components/ResultChart'
+import { PlanView, type PlanState } from '../components/PlanView'
 
 const FORMATTER_LANG: Record<SqlDialect, 'mysql' | 'postgresql' | 'sqlite'> = {
   mysql: 'mysql',
@@ -82,7 +85,9 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
   const [running, setRunning] = useState(false)
   const [elapsed, setElapsed] = useState(0)
   const [results, setResults] = useState<StatementResult[] | null>(null)
-  const [activeResult, setActiveResult] = useState<number | 'messages'>('messages')
+  const [activeResult, setActiveResult] = useState<number | 'messages' | 'plan'>('messages')
+  /** 最近一次查看的执行计划（结果区的「执行计划」页签） */
+  const [plan, setPlan] = useState<PlanState | null>(null)
   const [lastError, setLastError] = useState<string | undefined>()
   const [inline, setInline] = useState<InlineState>(INLINE_CLOSED)
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -256,6 +261,55 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
     } catch (e) {
       toast(errMsg(e), 'error')
     }
+  }
+
+  // ---------- 执行计划 ----------
+
+  const explainable = explainSupport(type)
+
+  // 换了连接或库，旧的执行计划不再对应当前上下文（AI 诊断、带 ANALYZE 重跑都会用当前连接）：清掉
+  useEffect(() => {
+    setPlan(null)
+    setActiveResult((a) => (a === 'plan' ? 'messages' : a))
+  }, [tab.connectionId, tab.database])
+
+  /** 查看执行计划：选区优先，否则取光标所在语句；sqlOverride 用于对同一条语句带 ANALYZE 重跑 */
+  const explain = async (analyze = false, sqlOverride?: string) => {
+    const t = latest.current.tab
+    if (!t.connectionId) {
+      toast('请先在工具栏选择一个连接', 'error')
+      return
+    }
+    if (!explainable.ok) {
+      toast(explainable.reason, 'error')
+      return
+    }
+    const view = viewRef.current
+    let text = sqlOverride ?? selectedText()
+    if (!text.trim()) {
+      const doc = view ? view.state.doc.toString() : latest.current.sql
+      text = (view ? statementAt(doc, view.state.selection.main.head, dialect)?.sql : statementAt(doc, 0, dialect)?.sql) ?? ''
+    }
+    if (!text.trim()) {
+      toast('编辑器里还没有 SQL', 'error')
+      return
+    }
+    if (!(await connect(t.connectionId))) return
+    setPlan({ sql: text, analyze, loading: true })
+    setActiveResult('plan')
+    try {
+      const response = await api.query.explain({ connectionId: t.connectionId, database: t.database, sql: text, analyze })
+      setPlan({ sql: response.sql, analyze, loading: false, response })
+    } catch (e) {
+      setPlan({ sql: text, analyze, loading: false, error: errMsg(e) })
+    }
+  }
+
+  /** AI 诊断：SQL、计划摘要和问题标记作为用户消息发给 AI 面板；表的索引让模型自己用 describe_table 查 */
+  const diagnosePlan = (parsed: ParsedPlan) => {
+    const t = latest.current.tab
+    if (!plan?.response) return
+    void sendChat(buildDiagnosisPrompt(plan.response.sql, parsed), { connectionId: t.connectionId, database: t.database })
   }
 
   // ---------- 编辑操作 ----------
@@ -579,6 +633,14 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
         <button className="btn ghost" onClick={addSnippet} title={tx('把选中内容或全部 SQL 加入收藏')}>
           <Star size={13} /> 收藏
         </button>
+        <button
+          className="btn ghost"
+          onClick={() => void explain()}
+          disabled={!explainable.ok || running || plan?.loading}
+          title={explainable.ok ? '查看选中语句或光标所在语句的执行计划' : explainable.reason}
+        >
+          <ListTree size={13} /> 执行计划
+        </button>
         <span className="sep" />
         <button className="btn ai" onClick={openInline} title={tx('用自然语言生成或改写 SQL (⌘K)')}>
           <Sparkles size={13} /> {tx('AI 写 SQL')}
@@ -672,6 +734,11 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
             <span className={`rtab ${activeResult === 'messages' ? 'active' : ''}`} onClick={() => setActiveResult('messages')}>
               信息
             </span>
+            {plan && (
+              <span className={`rtab ${activeResult === 'plan' ? 'active' : ''}`} onClick={() => setActiveResult('plan')} title={plan.sql}>
+                执行计划
+              </span>
+            )}
             {rowResults.map(({ r, i }, n) => (
               <span key={i} className={`rtab ${activeResult === i ? 'active' : ''}`} onClick={() => setActiveResult(i)} title={r.sql}>
                 结果 {n + 1}
@@ -711,7 +778,14 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
               </>
             )}
           </div>
-          {activeResult === 'messages' || !current?.resultSet ? (
+          {activeResult === 'plan' && plan ? (
+            <PlanView
+              state={plan}
+              canAnalyze={!!plan.response && supportsAnalyze(plan.response.dialect) && plan.response.readonly}
+              onAnalyze={() => void explain(true, plan.response?.sql ?? plan.sql)}
+              onDiagnose={diagnosePlan}
+            />
+          ) : activeResult === 'messages' || !current?.resultSet ? (
             <div className="messages">
               {running && (
                 <div className="muted" style={{ display: 'flex', gap: 6, alignItems: 'center' }}>

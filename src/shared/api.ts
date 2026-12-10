@@ -14,6 +14,8 @@ import type {
   DbObject,
   ExecuteRequest,
   ExecuteResponse,
+  ExplainRequest,
+  ExplainResponse,
   HistoryEntry,
   McpStatus,
   MenuItemSpec,
@@ -63,6 +65,8 @@ export interface DbToolsApi {
     execute(req: ExecuteRequest): Promise<ExecuteResponse>
     cancel(sessionId: string): Promise<void>
     closeSession(sessionId: string): Promise<void>
+    /** 执行计划：主进程按数据库类型拼 EXPLAIN，在独立连接上执行，不占用查询会话 */
+    explain(req: ExplainRequest): Promise<ExplainResponse>
   }
   history: {
     list(connectionId?: string): Promise<HistoryEntry[]>

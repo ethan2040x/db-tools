@@ -97,6 +97,17 @@ describe('对外 MCP 服务', () => {
     await client.close()
   })
 
+  it('带引号的别名像关键字时不误拒，带引号的函数调用仍被拒', async () => {
+    const client = await connect()
+    const ok = await client.callTool({ name: 'run_readonly_query', arguments: { sql: 'SELECT name AS "for update" FROM users WHERE id = 1' } })
+    expect(ok.isError).toBeFalsy()
+    expect(JSON.parse(textOf(ok)).columns).toEqual(['for update'])
+    const bad = await client.callTool({ name: 'run_readonly_query', arguments: { sql: 'SELECT "load_extension" (\'x\')' } })
+    expect(bad.isError).toBe(true)
+    expect(textOf(bad)).toContain('load_extension')
+    await client.close()
+  })
+
   it('开启确认后，用户拒绝则不执行；写语句不会弹确认', async () => {
     confirmOn = true
     answer = false

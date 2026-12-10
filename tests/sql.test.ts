@@ -84,6 +84,58 @@ describe('checkReadonlySql', () => {
   it('字符串里的危险词不误判', () => {
     expect(checkReadonlySql("SELECT 'sleep(1) for update' AS note", 'mysql').ok).toBe(true)
   })
+
+  it('带引号的标识符：名字像关键字时不误拒，像函数调用时仍然拒绝', () => {
+    // 正：引号里的 for update / into outfile / lock in share mode 只是名字
+    expect(checkReadonlySql('SELECT 1 AS "for update"', 'postgres')).toEqual({ ok: true })
+    expect(checkReadonlySql('SELECT `into outfile` FROM t', 'mysql')).toEqual({ ok: true })
+    expect(checkReadonlySql('SELECT name AS [for share] FROM t', 'sqlite')).toEqual({ ok: true })
+    expect(checkReadonlySql('SELECT "lock in share mode" FROM t', 'postgres')).toEqual({ ok: true })
+    // 反：带引号的函数名（括号前可有空白、注释）、真正的锁定读和写文件仍被拒
+    for (const [d, sql] of [
+      ['postgres', 'SELECT "pg_sleep" (1)'],
+      ['postgres', 'SELECT "pg_catalog"."pg_sleep"/* x */(1)'],
+      ['mysql', 'SELECT `sleep`\n(1)'],
+      ['postgres', 'SELECT "a" FROM t FOR UPDATE'],
+      ['mysql', "SELECT `a` FROM t INTO OUTFILE '/tmp/x'"]
+    ] as const) {
+      expect(checkReadonlySql(sql, d).ok, `${d}: ${sql}`).toBe(false)
+    }
+  })
+
+  it('PostgreSQL 的 Unicode 标识符 U&"…" 一律拒绝，Unicode 字符串 U&\'…\' 照常放行', () => {
+    for (const sql of [
+      `SELECT U&"pg_advisory_lock" UESCAPE '!' (424242)`,
+      'SELECT U&"\\0070g_sleep"(1)',
+      'SELECT u&"pg_sleep"(1)',
+      'SELECT 1 AS U&"x"',
+      'EXPLAIN ANALYZE SELECT U&"\\0070g_sleep"(1)'
+    ]) {
+      const r = checkReadonlySql(sql, 'postgres')
+      expect(r.ok, sql).toBe(false)
+      expect(r.reason, sql).toMatch(/Unicode 标识符/)
+    }
+    for (const sql of [
+      "SELECT U&'d\\0061t\\+000061' AS s",
+      "SELECT U&'d!0061t!+000061' UESCAPE '!' AS s, 1 AS n",
+      "SELECT U&'a''; DELETE FROM t; --' AS s",
+      'SELECT "U&x" FROM t',
+      'SELECT xu&"y" FROM t'
+    ]) {
+      expect(checkReadonlySql(sql, 'postgres'), sql).toEqual({ ok: true })
+    }
+    // UESCAPE 子句不会让后面的内容错位：后面的写操作仍被看到
+    expect(checkReadonlySql("SELECT U&'x!0041' UESCAPE '!'; DELETE FROM t", 'postgres').ok).toBe(false)
+    // MySQL 里 "…" 是字符串，不受影响
+    expect(checkReadonlySql('SELECT U&"x"', 'mysql').ok).toBe(true)
+  })
+
+  it('MariaDB 可执行注释不区分大小写', () => {
+    expect(checkReadonlySql("SELECT 1 /*m! INTO OUTFILE '/tmp/x' */", 'mysql').ok).toBe(false)
+    expect(checkReadonlySql("SELECT 1 /*M!100000 , SLEEP(1) */", 'mysql').ok).toBe(false)
+    // 普通块注释和优化器提示不受影响
+    expect(checkReadonlySql('SELECT 1 /* m! 普通注释 */', 'mysql')).toEqual({ ok: true })
+  })
 })
 
 describe('findDangerousStatements', () => {

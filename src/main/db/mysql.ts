@@ -451,6 +451,34 @@ export class MysqlDriver extends SqlDriver {
     }
   }
 
+  /**
+   * 执行计划（不带 ANALYZE，目标语句不会被执行）：MySQL 在只读事务里不允许 EXPLAIN 写语句，
+   * 所以写语句的执行计划在连接池的独立连接上直接执行，带超时；只读语句的执行计划仍走 runReadonly。
+   */
+  async runExplain(database: string, explainSql: string, maxRows: number): Promise<ResultSet> {
+    // 只接受主进程拼好的 EXPLAIN FORMAT=JSON（MySQL 不支持在这个前缀后再写 ANALYZE）
+    if (!/^EXPLAIN FORMAT=JSON\s/.test(explainSql)) throw new Error('内部错误：runExplain 只能执行 EXPLAIN FORMAT=JSON')
+    await this.detectEngine()
+    if (this.isDoris) throw new Error(`${this.engineLabel} 暂不支持执行计划可视化`)
+    // 与只读会话一致：引擎识别失败时不能当成 MySQL 将就
+    if (!this.engineKnown) throw new Error('无法识别数据库引擎（查询 @@version_comment 失败），为安全起见没有执行，请检查连接后重试。')
+    const conn = await this.pool.getConnection()
+    let broken = false
+    try {
+      if (database) await conn.query(`USE ${quoteIdent('mysql', database)}`)
+      const [rows, fields] = await conn.query({ sql: explainSql, rowsAsArray: true, timeout: READONLY_TIMEOUT_MS })
+      if (!Array.isArray(rows)) return { columns: [], rows: [], truncated: false }
+      return toResultSet(rows as unknown[][], fields, maxRows)
+    } catch (e) {
+      const err = e as { fatal?: boolean; code?: string }
+      if (err.fatal || err.code === 'PROTOCOL_SEQUENCE_TIMEOUT') broken = true
+      throw e
+    } finally {
+      if (broken) conn.destroy()
+      else conn.release()
+    }
+  }
+
   /** Doris 没有只读事务：用独立连接 + 服务端 query_timeout，语句由上层白名单保证只读 */
   private async runReadonlyDoris(database: string, sql: string, maxRows: number): Promise<ResultSet> {
     const conn = await mysql.createConnection({ ...baseOptions(this.cfg), database: database || this.cfg.database || undefined })

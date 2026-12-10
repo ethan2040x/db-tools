@@ -1,0 +1,73 @@
+[
+  {
+    "Plan": {
+      "Node Type": "Hash Join",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Join Type": "Inner",
+      "Startup Cost": 36.32,
+      "Total Cost": 44.07,
+      "Plan Rows": 200,
+      "Plan Width": 53,
+      "Inner Unique": true,
+      "Hash Cond": "(users.id = orders.user_id)",
+      "Plans": [
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "users",
+          "Alias": "users",
+          "Startup Cost": 0,
+          "Total Cost": 5,
+          "Plan Rows": 200,
+          "Plan Width": 53
+        },
+        {
+          "Node Type": "Hash",
+          "Parent Relationship": "Inner",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Startup Cost": 33.82,
+          "Total Cost": 33.82,
+          "Plan Rows": 200,
+          "Plan Width": 8,
+          "Plans": [
+            {
+              "Node Type": "Aggregate",
+              "Strategy": "Hashed",
+              "Partial Mode": "Simple",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Startup Cost": 31.82,
+              "Total Cost": 33.82,
+              "Plan Rows": 200,
+              "Plan Width": 8,
+              "Group Key": [
+                "orders.user_id"
+              ],
+              "Planned Partitions": 0,
+              "Plans": [
+                {
+                  "Node Type": "Seq Scan",
+                  "Parent Relationship": "Outer",
+                  "Parallel Aware": false,
+                  "Async Capable": false,
+                  "Relation Name": "orders",
+                  "Alias": "orders",
+                  "Startup Cost": 0,
+                  "Total Cost": 29.5,
+                  "Plan Rows": 928,
+                  "Plan Width": 8,
+                  "Filter": "(total_amount > '500'::numeric)"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

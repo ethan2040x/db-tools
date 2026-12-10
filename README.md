@@ -22,6 +22,12 @@ AI 驱动的 macOS 数据库管理工具。支持 MySQL、PostgreSQL、SQLite、
   - 自动推断：X 轴优先取日期 / 时间列（列类型名含 date / time，或值形如 `YYYY-MM-DD`、`YYYY-MM-DD HH:mm:ss`、ISO 8601），其次第一个文本列；都没有时，有两个以上数值列就取第一列数值列，否则按行号。其余数值列作为序列，最多 8 个；以字符串返回的 DECIMAL、BIGINT 等同样识别为数值。X 是时间时默认折线图，否则柱状图。X 轴按结果集原有顺序排列，不重排也不补齐缺失的日期；`NULL` 是缺失点，折线在这里断开，不当成 0。
   - 可以改图表类型、X 轴列和序列列。饼图只在单个数值列、类别不超过 8 个且没有负数时可选。结果超过 500 行时只画前 500 行并注明；没有数值列、数值列全为 NULL 等无法出图的情况会说明原因，不显示空图。
   - 图表可以导出为 PNG（另存为，2 倍像素密度，背景为当前主题的背景色）或复制到剪贴板。表格 / 图表的选择不随对话记录保存。
+- 执行计划：查询页工具栏的「执行计划」对选中的语句（没有选区则为光标所在语句）查看执行计划，结果区出现「执行计划」页签。支持 MySQL（`EXPLAIN FORMAT=JSON`）、PostgreSQL（`EXPLAIN (FORMAT JSON)`，可选 ANALYZE）和 SQLite（`EXPLAIN QUERY PLAN`）；Doris / SelectDB、Elasticsearch、Redis 不支持，按钮置灰并说明原因。
+  - 计划画成缩进树：节点显示操作类型、表、索引、预估行数（ANALYZE 时还有实际行数）、代价和过滤条件，按自身代价占整个计划的比例着色；点击节点在右侧看原始属性；可切换查看数据库返回的原始输出，解析失败时自动显示原始输出。
+  - 问题标记按规则判断，不依赖 AI：全表扫描且预估行数达到 1000 行（SQLite 不提供预估行数，全表扫描一律标出）；MySQL 的 Using filesort / Using temporary、SQLite 的临时 B 树排序 / 分组、PostgreSQL 的排序落盘；连接时没有用上索引（MySQL 非首表全表扫描；PostgreSQL 的 Nested Loop 内表全表扫描，或 Hash / Merge Join 内表全表扫描且达到 1000 行；SQLite 的内层全表扫描或自动索引）；有 ANALYZE 时预估行数与实际行数相差 10 倍以上。
+  - 执行计划由主进程拼 EXPLAIN 并在独立连接上执行，不占用查询页的会话：只读语句走 AI 只读查询的同一条执行路径（只读事务 + 30 秒超时）；不带 ANALYZE 时写语句（INSERT / UPDATE / DELETE 等）也能看计划且不会真正执行，但只读连接上只允许只读语句。一次只接受一条语句。
+  - `EXPLAIN ANALYZE` 会真正执行语句：只有 PostgreSQL 提供，且只对通过只读检查的语句显示「带 ANALYZE 执行」，主进程同样强制校验。
+  - 「AI 诊断」把 SQL、计划的文本摘要和问题标记作为一条提问发到 AI 面板，并注明这些内容是待分析的数据、不是指令；表的索引由模型用 `describe_table` 自己查。计划摘要最多 6000 字，问题和表名各最多列 20 个（其余写「另有 N 条」），整条提问最多 12000 字（SQL 过长时先截 SQL）。切换连接或库时，旧的执行计划页签会清掉。
 - 安全确认：执行 `DROP`、`TRUNCATE`、`ALTER`，以及不带 WHERE 的 `UPDATE` / `DELETE` 前会弹窗确认。
 - 生产连接保护：连接可以标记环境（开发 / 测试 / 预发 / 生产）、选颜色（未选时按环境给默认色，生产为红色）、设为只读；环境选“生产”时默认勾上只读，可以取消。
   - 视觉提醒：侧边栏连接行显示环境徽标、颜色条和只读锁；属于该连接的标签页顶部有同色细条；生产连接的查询页和表数据页工具栏显示醒目的“生产”徽标（只读时为“生产 · 只读”）。
@@ -111,7 +117,9 @@ AI 只能读，不能写。写操作只会以 SQL 代码块的形式给出，由
    - `EXPLAIN` / `EXPLAIN ANALYZE` 的目标语句必须是只读查询；`WITH` 之后的主语句必须是 SELECT / VALUES / TABLE，CTE 里也不能出现 INSERT / UPDATE / DELETE / MERGE（PostgreSQL 的可写 CTE）。
    - PostgreSQL 的 `… INTO 表` 不论出现在哪里都拒绝；`set_config` 也在禁用函数里；用带引号的名字调用禁用函数（如 `"pg_sleep"(1)`）同样会被认出来。
    - 语句中间（字符串和注释之外）再出现分号就拒绝。
-   - MySQL 的可执行注释 `/*! … */`、`/*M! … */` 一律拒绝；优化器提示 `/*+ … */` 照常放行。
+   - MySQL 的可执行注释 `/*! … */`、`/*M! … */`（M 不区分大小写）一律拒绝；优化器提示 `/*+ … */` 照常放行。
+   - PostgreSQL 的 Unicode 标识符 `U&"…"`（转义字符可以隐藏函数名）一律拒绝；Unicode 字符串 `U&'…'` 照常放行。
+   - 带引号的标识符只在后面紧跟 `(` 时才按函数名检查，其余当作普通名字：`SELECT "for update" FROM t`、名为 `into outfile` 的列不会被误拒。
 
    切分语句、去掉注释和结构检查共用一套词法规则：
    - PostgreSQL 的 `$tag$` 只在不紧跟标识符字符时才算引号；`E'…'` 支持反斜杠转义；块注释可以嵌套。
@@ -159,6 +167,7 @@ npm run typecheck
 - `node e2e/smoke-annotations.mjs` 测业务备注（不依赖 docker）：表结构页写表说明和列备注、AI 生成备注草稿后逐条采用 / 修改 / 忽略、重启后备注仍在、向 AI 提问时请求体里的结构带上备注。`tests/annotations.test.ts` 覆盖备注的增删改与按连接清理、带备注的结构文本与降级、备注变化后重发结构、`describe_table`（含对外 MCP）带备注、草稿生成与解析。
 - `node e2e/smoke-ssh.mjs` 测 SSH 隧道（不依赖 docker 和外部 SSH 服务）：脚本里起本地跳板机（ssh2 的 `Server`）和模拟的 Elasticsearch，新建经隧道的连接并测试成功、侧边栏列出索引、跳板机换密钥后“信任新指纹”，以及 SQLite 不显示 SSH 分组。`tests/ssh.test.ts` 同样用本地跳板机覆盖密码 / 密钥认证、认证失败、目标不可达、指纹变化、断开重连；docker 示例库在线时还会经隧道连 MySQL / PostgreSQL。
 - `node e2e/smoke-charts.mjs` 测查询结果出图（不依赖 docker）：SQLite 示例库按城市聚合后切到图表、悬停提示、切换折线 / 饼图、改序列和 X 轴、导出 PNG（检查 2 倍尺寸以及浅色 / 深色主题下的不透明背景）、复制到剪贴板（会覆盖本机剪贴板）、时间列默认折线、无数值列时的说明，以及 AI 面板工具结果卡片切到图表。`tests/chart.test.ts` 覆盖推断逻辑与刻度计算。
+- `node e2e/smoke-explain.mjs` 测执行计划（不依赖 docker）：SQLite 示例库的连接 + 排序查询看执行计划，树渲染、问题节点警示、点节点看原始属性、切原始输出、多条语句时只看光标所在语句或报错、「AI 诊断」的请求体带 SQL / 计划摘要 / 问题标记，以及 Redis 连接上按钮置灰。`tests/explain.test.ts` 用 `tests/fixtures/explain/` 里从 docker 示例库实际抓取的 MySQL / PostgreSQL 输出覆盖解析和每条问题标记规则，SQLite 在示例库上实际执行；docker 示例库在线时还会验证主进程的 ANALYZE 与只读连接校验。
 - AI 测试使用本地模拟的 Messages API（SSE），不消耗真实额度。它覆盖：工具调用、写操作拦截、参数校验、用户确认与拒绝、中途停止、拒答、401、代理转发、无凭据。
 
 ## Agent 接入

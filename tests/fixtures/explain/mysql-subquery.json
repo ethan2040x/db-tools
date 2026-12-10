@@ -1,0 +1,74 @@
+{
+  "query_block": {
+    "select_id": 1,
+    "cost_info": {
+      "query_cost": "175.83"
+    },
+    "nested_loop": [
+      {
+        "table": {
+          "table_name": "users",
+          "access_type": "ALL",
+          "possible_keys": [
+            "PRIMARY"
+          ],
+          "rows_examined_per_scan": 200,
+          "rows_produced_per_join": 200,
+          "filtered": "100.00",
+          "cost_info": {
+            "read_cost": "0.25",
+            "eval_cost": "20.00",
+            "prefix_cost": "20.25",
+            "data_read_per_join": "160K"
+          },
+          "used_columns": [
+            "id",
+            "name",
+            "email",
+            "city",
+            "level",
+            "created_at"
+          ]
+        }
+      },
+      {
+        "table": {
+          "table_name": "<subquery2>",
+          "access_type": "eq_ref",
+          "key": "<auto_distinct_key>",
+          "key_length": "8",
+          "ref": [
+            "shop.users.id"
+          ],
+          "rows_examined_per_scan": 1,
+          "materialized_from_subquery": {
+            "using_temporary_table": true,
+            "query_block": {
+              "table": {
+                "table_name": "orders",
+                "access_type": "ALL",
+                "possible_keys": [
+                  "idx_user"
+                ],
+                "rows_examined_per_scan": 1000,
+                "rows_produced_per_join": 333,
+                "filtered": "33.33",
+                "cost_info": {
+                  "read_cost": "67.92",
+                  "eval_cost": "33.33",
+                  "prefix_cost": "101.25",
+                  "data_read_per_join": "10K"
+                },
+                "used_columns": [
+                  "user_id",
+                  "total_amount"
+                ],
+                "attached_condition": "(`shop`.`orders`.`total_amount` > 500.00)"
+              }
+            }
+          }
+        }
+      }
+    ]
+  }
+}

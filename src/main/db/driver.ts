@@ -42,6 +42,11 @@ export interface Driver {
   /** AI 用：在只读环境中执行一条查询 */
   runReadonly(database: string, text: string, maxRows: number): Promise<ResultSet>
   /**
+   * 执行计划：在独立连接上执行一条主进程拼好的、不带 ANALYZE 的 EXPLAIN，不开只读事务（不占用查询会话）。
+   * 只有 MySQL 需要：MySQL 不允许在只读事务里 EXPLAIN 写语句；其余数据库和只读语句都走 runReadonly。
+   */
+  runExplain?(database: string, explainSql: string, maxRows: number): Promise<ResultSet>
+  /**
    * 打开查询会话。readonly 为 true 时在数据库层面把会话设为只读（只读连接的第二层保护）：
    * SQLite 用 PRAGMA query_only，MySQL 用 SET SESSION TRANSACTION READ ONLY，PostgreSQL 用 default_transaction_read_only；
    * Doris / SelectDB 没有只读事务，Elasticsearch / Redis 没有对应机制，这几种只靠语句检查。

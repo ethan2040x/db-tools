@@ -1,0 +1,59 @@
+{
+  "query_block": {
+    "select_id": 1,
+    "cost_info": {
+      "query_cost": "990.33"
+    },
+    "nested_loop": [
+      {
+        "table": {
+          "table_name": "a",
+          "access_type": "range",
+          "possible_keys": [
+            "PRIMARY"
+          ],
+          "key": "PRIMARY",
+          "used_key_parts": [
+            "id"
+          ],
+          "key_length": "8",
+          "rows_examined_per_scan": 49,
+          "rows_produced_per_join": 49,
+          "filtered": "100.00",
+          "cost_info": {
+            "read_cost": "5.17",
+            "eval_cost": "4.90",
+            "prefix_cost": "10.07",
+            "data_read_per_join": "39K"
+          },
+          "used_columns": [
+            "id",
+            "city"
+          ],
+          "attached_condition": "(`shop`.`a`.`id` < 50)"
+        }
+      },
+      {
+        "table": {
+          "table_name": "b",
+          "access_type": "ALL",
+          "rows_examined_per_scan": 200,
+          "rows_produced_per_join": 980,
+          "filtered": "10.00",
+          "using_join_buffer": "hash join",
+          "cost_info": {
+            "read_cost": "0.26",
+            "eval_cost": "98.00",
+            "prefix_cost": "990.33",
+            "data_read_per_join": "788K"
+          },
+          "used_columns": [
+            "id",
+            "city"
+          ],
+          "attached_condition": "(`shop`.`b`.`city` = `shop`.`a`.`city`)"
+        }
+      }
+    ]
+  }
+}

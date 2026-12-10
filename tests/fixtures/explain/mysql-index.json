@@ -1,0 +1,39 @@
+{
+  "query_block": {
+    "select_id": 1,
+    "cost_info": {
+      "query_cost": "1.75"
+    },
+    "table": {
+      "table_name": "orders",
+      "access_type": "ref",
+      "possible_keys": [
+        "idx_user"
+      ],
+      "key": "idx_user",
+      "used_key_parts": [
+        "user_id"
+      ],
+      "key_length": "8",
+      "ref": [
+        "const"
+      ],
+      "rows_examined_per_scan": 5,
+      "rows_produced_per_join": 5,
+      "filtered": "100.00",
+      "cost_info": {
+        "read_cost": "1.25",
+        "eval_cost": "0.50",
+        "prefix_cost": "1.75",
+        "data_read_per_join": "160"
+      },
+      "used_columns": [
+        "id",
+        "user_id",
+        "status",
+        "total_amount",
+        "created_at"
+      ]
+    }
+  }
+}

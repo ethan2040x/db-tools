@@ -7,6 +7,7 @@ import type {
   ConnectionInput,
   ConversationSaveInput,
   ExecuteRequest,
+  ExplainRequest,
   MenuItemSpec,
   SettingsUpdate,
   SnippetInput,
@@ -111,6 +112,7 @@ export function registerIpc({ store, manager, ai, conversations, mcp }: Deps): v
   })
   handle('query:cancel', (sessionId: string) => manager.cancel(sessionId))
   handle('query:closeSession', (sessionId: string) => manager.closeSession(sessionId))
+  handle('query:explain', (req: ExplainRequest) => manager.explainPlan(req))
   handle('history:list', (id?: string) => store.listHistory(id).slice(0, 200))
   handle('history:clear', () => store.clearHistory())
 

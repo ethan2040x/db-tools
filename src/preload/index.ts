@@ -46,7 +46,8 @@ const api: DbToolsApi = {
   query: {
     execute: (req) => call('query:execute', req),
     cancel: (sessionId) => call('query:cancel', sessionId),
-    closeSession: (sessionId) => call('query:closeSession', sessionId)
+    closeSession: (sessionId) => call('query:closeSession', sessionId),
+    explain: (req) => call('query:explain', req)
   },
   history: {
     list: (id) => call('history:list', id),

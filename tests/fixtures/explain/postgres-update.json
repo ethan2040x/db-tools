@@ -1,0 +1,45 @@
+[
+  {
+    "Plan": {
+      "Node Type": "ModifyTable",
+      "Operation": "Update",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Relation Name": "orders",
+      "Alias": "orders",
+      "Startup Cost": 4.31,
+      "Total Cost": 16.24,
+      "Plan Rows": 0,
+      "Plan Width": 0,
+      "Plans": [
+        {
+          "Node Type": "Bitmap Heap Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "orders",
+          "Alias": "orders",
+          "Startup Cost": 4.31,
+          "Total Cost": 16.24,
+          "Plan Rows": 5,
+          "Plan Width": 38,
+          "Recheck Cond": "(user_id = 3)",
+          "Plans": [
+            {
+              "Node Type": "Bitmap Index Scan",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Index Name": "idx_orders_user",
+              "Startup Cost": 0,
+              "Total Cost": 4.31,
+              "Plan Rows": 5,
+              "Plan Width": 0,
+              "Index Cond": "(user_id = 3)"
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

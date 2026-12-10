@@ -120,6 +120,12 @@ describe('只读连接在主进程拦截', () => {
     expect(rw.keyColumns).toEqual(['id'])
   })
 
+  it('带引号的标识符名字像关键字时照常执行，带引号的函数调用仍被拒', async () => {
+    const res = await manager.execute({ connectionId: roId, sessionId: 's4', sql: 'SELECT name AS "for update", city AS `into outfile` FROM users WHERE id = 1' }, 10)
+    expect(res.results[0].resultSet!.columns.map((c) => c.name)).toEqual(['for update', 'into outfile'])
+    await expect(manager.execute({ connectionId: roId, sessionId: 's4', sql: 'SELECT "load_extension" (\'x\')' }, 10)).rejects.toThrow(/load_extension/)
+  })
+
   it('取消只读后立即可以写入（每次从已保存配置读取）', async () => {
     const id = store.saveConnection({ name: '临时', type: 'sqlite', filePath: sqliteFile, readonly: true }).id
     const sql = "UPDATE notes SET body = '已改' WHERE user_id = 2"
@@ -315,6 +321,20 @@ describe.each(Object.keys(SERVER_CASES) as Array<keyof typeof SERVER_CASES>)('�
     expect(res.results[0].kind).toBe('rows')
   })
 
+  it('PostgreSQL 的 Unicode 标识符：数据库确实会把它解析成函数名，语句检查必须拦下', async () => {
+    if (!up || type !== 'postgres') return
+    // 直接走驱动（绕过语句检查）证明这是真实存在的写法：U&"\0070g_sleep" 就是 pg_sleep，参数 0 不留任何状态
+    const raw = await manager.driver(id).runReadonly('shop', 'SELECT U&"\\0070g_sleep"(0) IS NULL AS slept', 1)
+    expect(raw.rows).toHaveLength(1)
+    await expect(
+      manager.execute({ connectionId: id, database: 'shop', sessionId: 'pg-uescape', sql: `SELECT U&"pg_sleep!0028" UESCAPE '!' , U&"\\0070g_sleep"(0)` }, 10)
+    ).rejects.toThrow(/Unicode 标识符/)
+    expect(manager.driver(id).checkReadonly('SELECT U&"\\0070g_sleep"(0)').ok).toBe(false)
+    // Unicode 字符串字面量照常执行
+    const ok = await manager.execute({ connectionId: id, database: 'shop', sessionId: 'pg-uescape', sql: "SELECT U&'d!0061t!+000061' UESCAPE '!' AS s" }, 10)
+    expect(ok.results[0].resultSet!.rows[0][0]).toBe('data')
+  })
+
   it('第二层保护：直接在只读会话上写，数据库本身拒绝', async () => {
     if (!up) return
     const session = await manager.driver(id).openSession('shop', { readonly: true })
@@ -359,7 +379,7 @@ describe('切分器：标识符里的 $x$、E 字符串、嵌套注释、MySQL �
   })
 
   it('MySQL：可执行注释一律拒绝，-- 后面不跟空白时不是注释', () => {
-    for (const sql of ["SELECT /*!50000 GET_LOCK('rv', 0) */ AS l", "SELECT 1 /*! INTO OUTFILE '/tmp/x' */", "SELECT 1 /*M! INTO OUTFILE '/tmp/x' */"]) {
+    for (const sql of ["SELECT /*!50000 GET_LOCK('rv', 0) */ AS l", "SELECT 1 /*! INTO OUTFILE '/tmp/x' */", "SELECT 1 /*M! INTO OUTFILE '/tmp/x' */", "SELECT 1 /*m! INTO OUTFILE '/tmp/x' */"]) {
       const r = checkReadonlySql(sql, 'mysql')
       expect(r.ok, sql).toBe(false)
       expect(r.reason, sql).toMatch(/可执行注释/)

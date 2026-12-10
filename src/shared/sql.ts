@@ -130,7 +130,8 @@ function scanSpecial(text: string, i: number, dialect: SqlDialect): Segment | un
   }
   if (ch === '#' && dialect === 'mysql') return { kind: 'line-comment', end: skipToLineEnd(text, i) }
   if (ch === '/' && next === '*') {
-    if (dialect === 'mysql' && (text[i + 2] === '!' || (text[i + 2] === 'M' && text[i + 3] === '!'))) {
+    // MariaDB 的 /*M! … */ 不区分大小写（/*m! … */ 同样会被执行）
+    if (dialect === 'mysql' && (text[i + 2] === '!' || ((text[i + 2] === 'M' || text[i + 2] === 'm') && text[i + 3] === '!'))) {
       const endIdx = text.indexOf('*/', i + 2)
       return { kind: 'exec-comment', end: endIdx === -1 ? text.length : endIdx + 2 }
     }
@@ -172,8 +173,8 @@ function scanSpecial(text: string, i: number, dialect: SqlDialect): Segment | un
   return undefined
 }
 
-/** 语句里是否有 MySQL 的可执行注释（`/*! … *\/`、`/*M! … *\/`） */
-function hasExecutableComment(sql: string, dialect: SqlDialect): boolean {
+/** 语句里是否有 MySQL 的可执行注释（`/*! … *\/`、`/*M! … *\/`，M 不区分大小写） */
+export function hasExecutableComment(sql: string, dialect: SqlDialect): boolean {
   if (dialect !== 'mysql') return false
   for (let i = 0; i < sql.length; ) {
     const seg = scanSpecial(sql, i, dialect)
@@ -200,9 +201,30 @@ export function stripComments(sql: string, dialect: SqlDialect): string {
   return out
 }
 
+/** 带引号的标识符在结构文本里的占位符（两侧留空格，避免和相邻的词连成一个词） */
+const QUOTED_IDENT_PLACEHOLDER = ' _quoted_ident_ '
+
+/** 从 i 开始跳过空白和注释后，下一个字符是不是左括号（用来识别带引号的函数名调用） */
+function followedByParen(sql: string, i: number, dialect: SqlDialect): boolean {
+  while (i < sql.length) {
+    if (/\s/.test(sql[i])) {
+      i++
+      continue
+    }
+    const seg = scanSpecial(sql, i, dialect)
+    if (seg && isCommentKind(seg.kind)) {
+      i = seg.end
+      continue
+    }
+    return sql[i] === '('
+  }
+  return false
+}
+
 /**
- * 用于正则检查的“结构文本”：注释换成空格，字符串换成 ''，带引号的标识符去掉引号
- * （这样 "pg_sleep"(1)、`sleep`(1) 这类写法也能被函数黑名单认出来）。
+ * 用于正则检查的“结构文本”：注释换成空格，字符串换成 ''。
+ * 带引号的标识符后面紧跟 `(`（中间可以有空白和注释）时去掉引号，这样 "pg_sleep"(1)、`sleep`(1) 这类写法也能被函数黑名单认出来；
+ * 其余带引号的标识符换成占位符，避免 SELECT "for update" FROM t、名为 `into outfile` 的列被误认成关键字。
  */
 function structuralText(sql: string, dialect: SqlDialect): string {
   let out = ''
@@ -212,10 +234,10 @@ function structuralText(sql: string, dialect: SqlDialect): string {
     if (seg) {
       if (isCommentKind(seg.kind)) out += ' '
       else if (seg.kind === 'string') out += "''"
-      else {
+      else if (followedByParen(sql, seg.end, dialect)) {
         const q = sql[i] === '[' ? ']' : sql[i]
         out += sql.slice(i + 1, seg.end - 1).split(q + q).join(q)
-      }
+      } else out += QUOTED_IDENT_PLACEHOLDER
       i = seg.end
       continue
     }
@@ -371,15 +393,39 @@ function statementKeywordAt(
   return undefined
 }
 
+/** 兜底：去掉末尾分号后，语句里（字符串、引号标识符、注释之外）不应再有分号；有就说明切分和数据库的理解可能不一致 */
+function hasTokenSemicolonInside(tokens: SqlToken[]): boolean {
+  let last = tokens.length - 1
+  while (last >= 0 && tokens[last].text === ';') last--
+  return tokens.slice(0, last + 1).some((t) => t.kind === 'punct' && t.text === ';')
+}
+
+/** 一条语句的中间（字符串、带引号的标识符、注释之外）是否还有分号；末尾的分号不算 */
+export function hasInnerSemicolon(stmt: string, dialect: SqlDialect): boolean {
+  return hasTokenSemicolonInside(tokenize(stmt, dialect))
+}
+
+/**
+ * PostgreSQL 的 Unicode 标识符 U&"…"（可带 UESCAPE）：里面的字符可以用转义写出，
+ * 函数黑名单按名字匹配认不出来（如 U&"\0070g_sleep"(1)），所以一律拒绝。
+ * U&'…' 是 Unicode 字符串字面量，只是字符串，照常放行。
+ */
+export function hasUnicodeIdentifier(sql: string, dialect: SqlDialect): boolean {
+  if (dialect !== 'postgres') return false
+  for (let i = 0; i < sql.length; ) {
+    const seg = scanSpecial(sql, i, dialect)
+    if (seg?.kind === 'ident' && sql[i] === '"' && (sql[i - 1] === '&') && (sql[i - 2] === 'U' || sql[i - 2] === 'u') && !IDENT_CHAR.test(sql[i - 3] ?? '')) {
+      return true
+    }
+    i = seg ? seg.end : i + 1
+  }
+  return false
+}
+
 /** 检查 EXPLAIN 的目标语句、WITH 的主语句，以及语句中任何位置出现的写操作关键字 */
 function checkStatementStructure(stmt: string, dialect: SqlDialect): ReadonlyCheck {
   const tokens = tokenize(stmt, dialect)
-  // 兜底：去掉末尾分号后，语句里（字符串、引号标识符、注释之外）不应再有分号；有就说明切分和数据库的理解可能不一致
-  let last = tokens.length - 1
-  while (last >= 0 && tokens[last].text === ';') last--
-  if (tokens.slice(0, last + 1).some((t) => t.kind === 'punct' && t.text === ';')) {
-    return { ok: false, reason: '语句中间出现了分号，一次只能执行一条语句' }
-  }
+  if (hasTokenSemicolonInside(tokens)) return { ok: false, reason: '语句中间出现了分号，一次只能执行一条语句' }
   for (let i = 0; i < tokens.length; i++) {
     const dml = dmlAt(tokens, i)
     if (dml) return { ok: false, reason: `语句中包含写操作 ${dml}（如 WITH 里的可写 CTE 或 EXPLAIN 的目标语句），不是只读语句` }
@@ -420,6 +466,9 @@ export function checkReadonlySql(sql: string, dialect: SqlDialect): ReadonlyChec
   const stmt = statements[0].sql
   if (hasExecutableComment(stmt, dialect)) {
     return { ok: false, reason: '不允许 MySQL 可执行注释（/*! … */、/*M! … */）：其中的内容会被服务器当作语句执行' }
+  }
+  if (hasUnicodeIdentifier(stmt, dialect)) {
+    return { ok: false, reason: '不允许 PostgreSQL 的 Unicode 标识符（U&"…"）：其中的转义字符可能用来隐藏函数名，请改用普通写法' }
   }
   const kw = firstKeyword(stmt, dialect)
   if (!READONLY_KEYWORDS.has(kw)) {

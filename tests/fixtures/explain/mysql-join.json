@@ -1,0 +1,64 @@
+{
+  "query_block": {
+    "select_id": 1,
+    "cost_info": {
+      "query_cost": "55.25"
+    },
+    "nested_loop": [
+      {
+        "table": {
+          "table_name": "u",
+          "access_type": "ALL",
+          "possible_keys": [
+            "PRIMARY"
+          ],
+          "rows_examined_per_scan": 200,
+          "rows_produced_per_join": 20,
+          "filtered": "10.00",
+          "cost_info": {
+            "read_cost": "18.25",
+            "eval_cost": "2.00",
+            "prefix_cost": "20.25",
+            "data_read_per_join": "16K"
+          },
+          "used_columns": [
+            "id",
+            "name",
+            "city"
+          ],
+          "attached_condition": "(`shop`.`u`.`city` = '北京')"
+        }
+      },
+      {
+        "table": {
+          "table_name": "o",
+          "access_type": "ref",
+          "possible_keys": [
+            "idx_user"
+          ],
+          "key": "idx_user",
+          "used_key_parts": [
+            "user_id"
+          ],
+          "key_length": "8",
+          "ref": [
+            "shop.u.id"
+          ],
+          "rows_examined_per_scan": 5,
+          "rows_produced_per_join": 100,
+          "filtered": "100.00",
+          "cost_info": {
+            "read_cost": "25.00",
+            "eval_cost": "10.00",
+            "prefix_cost": "55.25",
+            "data_read_per_join": "3K"
+          },
+          "used_columns": [
+            "user_id",
+            "total_amount"
+          ]
+        }
+      }
+    ]
+  }
+}

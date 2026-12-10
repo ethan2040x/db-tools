@@ -558,3 +558,27 @@ export interface MenuItemSpec {
   enabled?: boolean
   accelerator?: string
 }
+
+/** 查看执行计划（查询页「执行计划」按钮） */
+export interface ExplainRequest {
+  connectionId: string
+  database?: string
+  /** 要看执行计划的一条语句（不含 EXPLAIN），主进程负责拼 EXPLAIN */
+  sql: string
+  /** 带 ANALYZE（只支持 PostgreSQL，且只对只读语句开放，会真正执行语句） */
+  analyze?: boolean
+}
+
+export interface ExplainResponse {
+  dialect: SqlDialect
+  /** 被解释的语句（已去掉末尾分号） */
+  sql: string
+  /** 实际执行的 EXPLAIN 语句 */
+  explainSql: string
+  analyze: boolean
+  /** 被解释的语句是否通过只读检查（决定界面是否提供 ANALYZE） */
+  readonly: boolean
+  /** 原始输出：MySQL / PostgreSQL 为 JSON 文本，SQLite 为 [{id, parent, notused, detail}] 的 JSON */
+  raw: string
+  durationMs: number
+}

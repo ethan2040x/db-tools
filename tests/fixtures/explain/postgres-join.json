@@ -1,0 +1,55 @@
+[
+  {
+    "Plan": {
+      "Node Type": "Hash Join",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Join Type": "Inner",
+      "Startup Cost": 5.91,
+      "Total Cost": 35.59,
+      "Plan Rows": 165,
+      "Plan Width": 14,
+      "Inner Unique": true,
+      "Hash Cond": "(o.user_id = u.id)",
+      "Plans": [
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "orders",
+          "Alias": "o",
+          "Startup Cost": 0,
+          "Total Cost": 27,
+          "Plan Rows": 1000,
+          "Plan Width": 13
+        },
+        {
+          "Node Type": "Hash",
+          "Parent Relationship": "Inner",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Startup Cost": 5.5,
+          "Total Cost": 5.5,
+          "Plan Rows": 33,
+          "Plan Width": 17,
+          "Plans": [
+            {
+              "Node Type": "Seq Scan",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Relation Name": "users",
+              "Alias": "u",
+              "Startup Cost": 0,
+              "Total Cost": 5.5,
+              "Plan Rows": 33,
+              "Plan Width": 17,
+              "Filter": "((city)::text = '北京'::text)"
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

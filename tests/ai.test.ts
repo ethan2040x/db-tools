@@ -224,6 +224,25 @@ describe('AI 对话（带工具的流式循环）', () => {
     expect(Number(count.rows[0][0])).toBe(120)
   })
 
+  it('带引号的别名像关键字时照常执行，带引号的函数调用仍被拒', async () => {
+    queue.push(
+      {
+        blocks: [
+          { type: 'tool_use', id: 'toolu_q1', name: 'run_readonly_query', input: { sql: 'SELECT name AS "for update" FROM users WHERE id = 1', purpose: '查名字' } },
+          { type: 'tool_use', id: 'toolu_q2', name: 'run_readonly_query', input: { sql: 'SELECT "load_extension" (\'x\')', purpose: '试探' } }
+        ],
+        stop: 'tool_use'
+      },
+      { blocks: [{ type: 'text', text: '好的' }], stop: 'end_turn' }
+    )
+    await service.chat({ conversationId: 'c2q', text: '查一下', context: ctx })
+    const [ok, bad] = requests[1].body.messages[2].content
+    expect(ok.is_error).toBeFalsy()
+    expect(JSON.stringify(ok.content)).toContain('for update')
+    expect(bad.is_error).toBe(true)
+    expect(bad.content).toContain('load_extension')
+  })
+
   it('工具参数不合法时返回 INVALID_JSON 错误', async () => {
     queue.push(
       { blocks: [{ type: 'tool_use', id: 'toolu_bad', name: 'describe_table', input: { tabel: 'users' } }], stop: 'tool_use' },

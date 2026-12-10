@@ -6,6 +6,8 @@ import type {
   DbObject,
   ExecuteRequest,
   ExecuteResponse,
+  ExplainRequest,
+  ExplainResponse,
   SchemaSnapshot,
   TableDataRequest,
   TableDataResponse,
@@ -13,6 +15,7 @@ import type {
   TableRef
 } from '@shared/types'
 import { findWriteStatements, shortStatement } from '@shared/readonly'
+import { buildExplainSql, EXPLAIN_MAX_ROWS, explainSupport, prepareExplainTarget, sqlitePlanRaw, supportsAnalyze } from '@shared/explain'
 import { sqlDialect, usesSshTunnel } from '@shared/types'
 import type { AppStore, HostKeyStore } from '../store'
 import { buildSelect, type Driver, type Session } from './driver'
@@ -327,6 +330,49 @@ export class ConnectionManager {
       for (const key of this.snapshots.keys()) if (key.startsWith(req.connectionId + '::')) this.snapshots.delete(key)
     }
     return { results, database: session.database }
+  }
+
+  // ---------- 执行计划 ----------
+
+  /**
+   * 查看一条语句的执行计划。由主进程拼 EXPLAIN，不占用查询页的会话：
+   * - 被解释的语句先过驱动的 checkReadonly；通过的走 runReadonly（只读事务 + 超时）。
+   * - 不带 ANALYZE 时写语句也可以看计划（不会真正执行）；只读连接上一律只允许只读语句。
+   * - 带 ANALYZE 会真正执行语句：只支持 PostgreSQL，且只允许只读语句，这里强制校验。
+   */
+  async explainPlan(req: ExplainRequest): Promise<ExplainResponse> {
+    const driver = await this.ready(req.connectionId)
+    const support = explainSupport(driver.type)
+    if (!support.ok) throw new Error(support.reason)
+    const dialect = support.dialect
+    const target = prepareExplainTarget(req.sql, dialect)
+    if (!target.ok) throw new Error(target.reason)
+    const analyze = !!req.analyze
+    if (analyze && !supportsAnalyze(dialect)) throw new Error('只有 PostgreSQL 支持带 ANALYZE 的执行计划')
+    const check = driver.checkReadonly(target.sql)
+    if (analyze && !check.ok) {
+      throw new Error(`EXPLAIN ANALYZE 会真正执行语句，只能用于只读语句，已拒绝。\n原因：${check.reason}`)
+    }
+    const ro = this.readonlyConnection(req.connectionId)
+    if (ro && !check.ok) {
+      throw new Error(`「${ro.name}」是只读连接，只能查看只读语句的执行计划，已拒绝。\n原因：${check.reason}`)
+    }
+    const explainSql = buildExplainSql(dialect, target.sql, analyze)
+    const database = req.database || driver.defaultDatabase() || ''
+    const started = performance.now()
+    const rs = await this.use(req.connectionId, (d) =>
+      // 只读语句走只读执行路径；写语句（只可能是不带 ANALYZE、非只读连接）在 MySQL 上需要不开只读事务的独立连接
+      check.ok || !d.runExplain ? d.runReadonly(database, explainSql, EXPLAIN_MAX_ROWS) : d.runExplain(database, explainSql, EXPLAIN_MAX_ROWS)
+    )
+    const durationMs = performance.now() - started
+    const raw =
+      dialect === 'sqlite'
+        ? sqlitePlanRaw(
+            rs.columns.map((c) => c.name),
+            rs.rows
+          )
+        : rs.rows.map((r) => String(r[0] ?? '')).join('\n')
+    return { dialect, sql: target.sql, explainSql, analyze, readonly: check.ok, raw, durationMs }
   }
 
   async cancel(sessionId: string): Promise<void> {

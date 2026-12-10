@@ -4,7 +4,9 @@
 
 ### 进行中
 
-- **E02-07 执行计划可视化 + AI 诊断** · 状态：进行中 · 档位：轻量流程 · 实现升档：否 · 含 E02-01 复审遗留的顺带处理（改 `checkReadonlySql`，评审需重点复核）· 启动基线：`M package.json`（存量 icon 脚本一行）、`?? .serena/`、`?? build/`、`?? scripts/make-icon.mjs`（均不纳入）· 启动：2026-12-10
+- **E02-08 数据导入（CSV / JSON，AI 列映射）** · 状态：进行中 · 档位：完整流程（批量写入、事务、可取消）· 实现升档：是 · 启动基线：`M package.json`（存量 icon 脚本一行）、`?? .serena/`、`?? build/`、`?? scripts/make-icon.mjs`（均不纳入）· 启动：2026-12-10
+
+- **E02-07 执行计划可视化 + AI 诊断** · 状态：已完成 · 档位：轻量流程 · 两轮实现 · 改动：`src/shared/explain.ts`（三种数据库的计划解析与问题标记）、`PlanView`、`query.explain` 接口、AI 诊断；顺带修了 `checkReadonlySql` 的两处误拒，并堵上 PostgreSQL `U&"…"` 标识符绕过 · 验证：typecheck / vitest 299 通过 1 既有跳过 / build / `e2e/smoke-explain.mjs` 全过 · 评审：APPROVE · 已提交：见 git log `feat(E02-07)` · 日志：`docs/development/log/E02-07-explain.md` · 下一张：E02-08
 
 - **E02-06 查询结果一键出图** · 状态：已完成 · 档位：轻量流程 · 两轮实现 · 改动：`src/shared/chart.ts` 推断与刻度、`ResultChart`（折线 / 柱状 / 饼图）、查询页与 AI 卡片的表格 / 图表切换、导出 PNG 与复制；并处理了 E02-04 / E02-05 的评审遗留 · 验证：typecheck / vitest 249 通过 1 既有跳过 / build / `e2e/smoke-charts.mjs` 全过 · 评审：APPROVE · 已提交：见 git log `feat(E02-06)` · 日志：`docs/development/log/E02-06-charts.md` · 下一张：E02-07
 

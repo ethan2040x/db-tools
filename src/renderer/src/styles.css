@@ -1851,3 +1851,210 @@ button {
   display: flex;
   border-top: 1px solid var(--border);
 }
+
+/* ---------- 执行计划 ---------- */
+
+.plan-view {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.plan-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.plan-bar .segmented button {
+  padding: 2px 8px;
+  font-size: 12px;
+}
+.plan-note {
+  padding: 4px 10px;
+  font-size: 11.5px;
+  color: var(--warning);
+  border-bottom: 1px solid var(--border);
+}
+.plan-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+.plan-tree {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding: 8px 10px;
+  font-size: 12px;
+}
+.plan-children {
+  margin-left: 12px;
+  padding-left: 12px;
+  border-left: 1px solid var(--border-strong);
+}
+.plan-children > .plan-node-wrap {
+  position: relative;
+}
+.plan-children > .plan-node-wrap::before {
+  content: '';
+  position: absolute;
+  left: -12px;
+  top: 13px;
+  width: 10px;
+  border-top: 1px solid var(--border-strong);
+}
+/* 最后一个子节点：竖线只画到连线处 */
+.plan-children > .plan-node-wrap:last-child::after {
+  content: '';
+  position: absolute;
+  left: -13px;
+  top: 14px;
+  bottom: 0;
+  width: 1px;
+  background: var(--bg);
+}
+.plan-node {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 2px 0;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border-strong);
+  border-radius: 5px;
+  background: var(--bg-elev);
+  max-width: 100%;
+  cursor: default;
+}
+.plan-node:hover {
+  background: var(--bg-hover);
+}
+.plan-node.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.plan-node.heat-1 {
+  border-left-color: #e3b341;
+}
+.plan-node.heat-2 {
+  border-left-color: #f0883e;
+  background: rgba(240, 136, 62, 0.08);
+}
+.plan-node.heat-3 {
+  border-left-color: var(--danger);
+  background: rgba(255, 69, 58, 0.09);
+}
+.plan-issue {
+  display: inline-flex;
+  color: var(--warning);
+}
+.plan-op {
+  font-weight: 600;
+}
+.plan-table {
+  font-family: var(--mono);
+  color: var(--accent);
+}
+.plan-index {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--success);
+}
+.plan-metrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--fg-muted);
+  font-size: 11px;
+}
+.plan-share {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: 72px;
+}
+.plan-share i {
+  display: inline-block;
+  flex: none;
+  height: 5px;
+  max-width: 40px;
+  min-width: 1px;
+  border-radius: 2px;
+  background: var(--fg-muted);
+}
+.plan-share em {
+  font-style: normal;
+}
+.plan-node.heat-2 .plan-share i {
+  background: #f0883e;
+}
+.plan-node.heat-3 .plan-share i {
+  background: var(--danger);
+}
+.plan-filter {
+  margin: 0 0 2px 4px;
+  font-size: 11px;
+  color: var(--fg-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: text;
+}
+.plan-detail {
+  width: 300px;
+  flex-shrink: 0;
+  overflow: auto;
+  border-left: 1px solid var(--border);
+  padding: 8px 10px;
+  font-size: 12px;
+  user-select: text;
+}
+.plan-detail-head {
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.plan-detail-issue {
+  display: flex;
+  gap: 4px;
+  align-items: flex-start;
+  margin-bottom: 4px;
+  color: var(--warning);
+}
+.plan-detail-extra {
+  margin-bottom: 6px;
+  color: var(--fg-muted);
+}
+.plan-attrs {
+  width: 100%;
+  border-collapse: collapse;
+}
+.plan-attrs th,
+.plan-attrs td {
+  padding: 3px 4px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+  font-size: 11.5px;
+}
+.plan-attrs th {
+  font-weight: 500;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+.plan-attrs td {
+  word-break: break-all;
+}
+.plan-raw {
+  flex: 1;
+  margin: 0;
+  overflow: auto;
+  padding: 8px 12px;
+  font-size: 12px;
+  white-space: pre;
+  user-select: text;
+}

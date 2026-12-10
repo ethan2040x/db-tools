@@ -1,0 +1,32 @@
+{
+  "query_block": {
+    "select_id": 1,
+    "cost_info": {
+      "query_cost": "101.25"
+    },
+    "ordering_operation": {
+      "using_filesort": true,
+      "grouping_operation": {
+        "using_temporary_table": true,
+        "using_filesort": false,
+        "table": {
+          "table_name": "orders",
+          "access_type": "ALL",
+          "rows_examined_per_scan": 1000,
+          "rows_produced_per_join": 1000,
+          "filtered": "100.00",
+          "cost_info": {
+            "read_cost": "1.25",
+            "eval_cost": "100.00",
+            "prefix_cost": "101.25",
+            "data_read_per_join": "31K"
+          },
+          "used_columns": [
+            "id",
+            "status"
+          ]
+        }
+      }
+    }
+  }
+}
