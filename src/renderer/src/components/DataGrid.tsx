@@ -14,6 +14,10 @@ export interface DataGridProps {
   rows: CellValue[][]
   hiddenColumns?: Set<number>
   editable?: boolean
+  /** 只允许编辑这些列（不传则全部列可编辑） */
+  editableColumns?: Set<number>
+  /** 单元格编辑框的最大输入长度 */
+  editMaxLength?: number
   rowClass?: (rowIdx: number) => string | undefined
   isModified?: (rowIdx: number, colIdx: number) => boolean
   onEdit?: (rowIdx: number, colIdx: number, value: CellValue) => void
@@ -107,6 +111,7 @@ export function DataGrid(props: DataGridProps) {
 
   const beginEdit = (r: number, c: number) => {
     if (!editable || !onEdit) return
+    if (props.editableColumns && !props.editableColumns.has(c)) return
     const v = rows[r]?.[c]
     updateEditing({ r, c, value: v === null || v === undefined ? '' : String(v) })
   }
@@ -267,6 +272,7 @@ export function DataGrid(props: DataGridProps) {
               height: ROW_H
             }}
             value={editing.value}
+            maxLength={props.editMaxLength}
             onChange={(e) => updateEditing({ ...editing, value: e.target.value })}
             onBlur={() => commitEdit()}
             onKeyDown={(e) => {

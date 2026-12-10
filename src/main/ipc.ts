@@ -9,11 +9,13 @@ import type {
   ExecuteRequest,
   MenuItemSpec,
   SettingsUpdate,
+  TableAnnotation,
   TableDataRequest,
   TableRef,
   ThemeSetting
 } from '@shared/types'
 import { SSH_DEFAULT_PORT } from '@shared/types'
+import { annotationKey } from '@shared/annotations'
 import type { AppStore } from './store'
 import type { ConnectionManager } from './db/manager'
 import type { AiService } from './ai/service'
@@ -84,6 +86,13 @@ export function registerIpc({ store, manager, ai, conversations, mcp }: Deps): v
   handle('db:dropOrTruncate', (ref: TableRef, action: 'drop' | 'truncate', type: 'table' | 'view') =>
     manager.dropOrTruncate(ref, action, type)
   )
+
+  // ---------- 业务备注 ----------
+  handle('annotations:get', (id: string, db: string) => store.getAnnotations(id, db))
+  handle('annotations:save', (ref: TableRef, annotation: TableAnnotation | null) => {
+    const type = store.getConnection(ref.connectionId)?.type
+    return store.saveTableAnnotation(ref.connectionId, ref.database, annotationKey(type, ref.schema, ref.table), annotation)
+  })
 
   // ---------- 查询 ----------
   handle('query:execute', async (req: ExecuteRequest) => {

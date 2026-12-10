@@ -39,6 +39,10 @@ const api: DbToolsApi = {
     applyChanges: (req) => call('db:applyChanges', req),
     dropOrTruncate: (ref, action, type) => call('db:dropOrTruncate', ref, action, type)
   },
+  annotations: {
+    get: (id, db) => call('annotations:get', id, db),
+    save: (ref, annotation) => call('annotations:save', ref, annotation)
+  },
   query: {
     execute: (req) => call('query:execute', req),
     cancel: (sessionId) => call('query:cancel', sessionId),

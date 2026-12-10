@@ -1,8 +1,9 @@
 import { z } from 'zod'
-import type { ResultSet, TableDetail } from '@shared/types'
+import type { ResultSet, TableAnnotation, TableDetail } from '@shared/types'
+import { annotationKey } from '@shared/annotations'
 import type { ConnectionManager } from '../db/manager'
 import { errorMessage } from '../db/driver'
-import { formatSchema, resultForModel } from './context'
+import { formatSchema, resultForModel, USER_NOTE_HINT, userNote } from './context'
 
 // 数据库工具的唯一实现：API 直连、Claude Agent、对外 MCP 服务、ACP agent 都走这里，
 // 保证只读校验、行数上限和返回格式在所有接入方式下一致。
@@ -159,23 +160,22 @@ export async function runDbTool(
         const args = parseInput(ListTablesInput, input)
         const database = args.database || currentDb
         const snap = await manager.schemaSnapshot(connectionId, database, true)
+        const { text, annotated } = formatSchema(snap, dialect, manager.annotations(connectionId, database))
         return {
           ok: true,
-          text: formatSchema(snap, dialect).text || '（该库没有表）',
+          text: text ? (annotated ? `${text}\n${USER_NOTE_HINT}` : text) : '（该库没有表）',
           summary: `${database}：${snap.tables.length} 张表/视图`
         }
       }
       case 'describe_table': {
         const args = parseInput(DescribeTableInput, input)
-        const detail = await manager.describeTable({
-          connectionId,
-          database: args.database || currentDb,
-          schema: dialect === 'postgres' ? args.schema || 'public' : undefined,
-          table: args.table
-        })
+        const database = args.database || currentDb
+        const schema = dialect === 'postgres' ? args.schema || 'public' : undefined
+        const detail = await manager.describeTable({ connectionId, database, schema, table: args.table })
+        const ann = manager.annotations(connectionId, database)[annotationKey(dialect, schema, args.table)]
         return {
           ok: true,
-          text: formatTableDetail(detail),
+          text: formatTableDetail(detail, ann),
           summary: `${detail.columns.length} 列，${detail.indexes.length} 个索引`
         }
       }
@@ -205,8 +205,9 @@ export async function runDbTool(
 
 export const QUERY_DENIED_MESSAGE = DENIED
 
-function formatTableDetail(d: TableDetail): string {
-  const lines: string[] = [`${d.type === 'view' ? '视图' : '表'} ${d.name}${d.comment ? `（${d.comment}）` : ''}`, '列:']
+/** describe_table 的返回文本；有用户备注时紧跟在数据库注释后面，并标明来源 */
+export function formatTableDetail(d: TableDetail, ann?: TableAnnotation): string {
+  const lines: string[] = [`${d.type === 'view' ? '视图' : '表'} ${d.name}${d.comment ? `（${d.comment}）` : ''}${ann?.note ? ` ${userNote(ann.note)}` : ''}`, '列:']
   for (const c of d.columns) {
     const flags = [
       c.isPrimaryKey ? 'PK' : '',
@@ -214,7 +215,8 @@ function formatTableDetail(d: TableDetail): string {
       c.autoIncrement ? '自增' : '',
       c.defaultValue !== null ? `DEFAULT ${c.defaultValue}` : ''
     ].filter(Boolean)
-    lines.push(`- ${c.name} ${c.dataType} ${flags.join(' ')}${c.comment ? ` -- ${c.comment}` : ''}`)
+    const cn = ann?.columns?.[c.name]
+    lines.push(`- ${c.name} ${c.dataType} ${flags.join(' ')}${c.comment ? ` -- ${c.comment}` : ''}${cn ? ` ${userNote(cn)}` : ''}`)
   }
   if (d.indexes.length) {
     lines.push('索引:')
@@ -226,5 +228,6 @@ function formatTableDetail(d: TableDetail): string {
   }
   const ddl = d.ddl.length > 6000 ? d.ddl.slice(0, 6000) + '\n…（已截断）' : d.ddl
   lines.push('DDL:', ddl)
+  if (ann?.note || d.columns.some((c) => ann?.columns?.[c.name])) lines.push(USER_NOTE_HINT)
   return lines.join('\n')
 }

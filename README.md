@@ -15,6 +15,7 @@ AI 驱动的 macOS 数据库管理工具。支持 MySQL、PostgreSQL、SQLite、
 - 对象树：连接 → 库 →（PostgreSQL 的 schema）→ 表 / 视图，可按表名筛选。右键菜单提供打开、查看结构、新建查询、清空表和删除表。
 - 表数据：分页、点击表头排序、WHERE 筛选、按单元格值筛选。可以直接编辑单元格、新增行、删除行，所有修改在一个事务里提交；任何一条语句影响的行数不是 1，就整体回滚。没有主键的表和视图只读（SQLite 的普通表可通过 rowid 编辑）。
 - 表结构：列、索引、外键和 DDL。
+- 业务备注：在表结构页给表写说明（顶部输入框，回车或离开输入框即保存），双击列表里的「业务备注」列给每列写说明（含枚举值含义）；数据库自带的注释在旁边的「注释」列和「数据库注释」里照常显示，两者互不覆盖。表说明最多 1000 字、单列备注最多 500 字，超出截断。备注只保存在本机应用数据目录的 `annotations.json`（权限 600，按 连接 → 库 →（schema.）表 组织），删除连接时一并删除；文件损坏无法解析时会先改名备份为 `annotations.json.corrupt-<时间戳>`，再从空开始。
 - SQL 编辑器：按方言高亮，根据表结构自动补全，可执行选中内容、全部或光标所在语句，多结果集分页签展示，支持格式化、查询历史、取消执行、打开和保存 `.sql` 文件。每个查询页使用独立连接，`USE`、事务、临时表等会话状态在页内保持。
 - 安全确认：执行 `DROP`、`TRUNCATE`、`ALTER`，以及不带 WHERE 的 `UPDATE` / `DELETE` 前会弹窗确认。
 - 生产连接保护：连接可以标记环境（开发 / 测试 / 预发 / 生产）、选颜色（未选时按环境给默认色，生产为红色）、设为只读；环境选“生产”时默认勾上只读，可以取消。
@@ -56,6 +57,8 @@ AI 驱动的 macOS 数据库管理工具。支持 MySQL、PostgreSQL、SQLite、
 - **解释 / 优化 / 修复**：工具栏的“解释”“优化”按钮；执行报错后，结果区有“AI 修复”按钮。
 - 回答中的 SQL 代码块带“插入编辑器”“执行”“复制”按钮。
 - 表数据页的“AI 分析 / AI 写条件”，以及对象树右键的“AI 解读这张表”。
+- **业务备注随结构发给 AI**：发给模型的表结构里，表和列的备注紧跟在数据库注释后面，写成 `[用户备注: …]` 以标明来源；`describe_table` / `list_tables`（包括对外 MCP 服务）的返回同样带上备注。改了备注后，同一对话的下一轮会重新发送结构；表太多需要精简结构时，优先保留备注。
+- **AI 生成备注**：表结构页的“AI 生成备注”按这张表的结构、已有备注和不超过 5 行样例数据（经只读执行取得）给出每列的备注草稿（与 ⌘K 共用内联生成通道）。草稿可以逐条修改、采用或忽略，也可以全部采用；采用前不会保存。
 
 ## 快速开始
 
@@ -90,7 +93,7 @@ npm run dist         # 生成 .dmg
 - 网络：没有配置代理时跟随 macOS 系统代理；也可以填写 HTTP 代理（如 `http://127.0.0.1:7890`）或自定义 Base URL。
 - 直连官方 API 时会启用服务端拒答回退（`fallbacks: "default"`）：主模型因安全策略拒答时，由 API 自动换用备用模型。使用自定义 Base URL 时不发送这个参数。
 
-**隐私**：使用 AI 时，当前库的表结构、编辑器里的 SQL，以及 AI 只读查询的结果（每次最多 50 行）会发送给 Claude API。
+**隐私**：使用 AI 时，当前库的表结构（含你写的业务备注）、编辑器里的 SQL，以及 AI 只读查询的结果（每次最多 50 行）会发送给 Claude API。点“AI 生成备注”时，还会发送这张表最多 5 行样例数据。
 
 **对话记录只保存在本机**：AI 助手面板的每段对话存成一个 JSON 文件，放在应用数据目录的 `conversations/` 下（macOS 上是 `~/Library/Application Support/AI DB Tools/conversations/`，文件权限 600），不会上传或同步到别处。重启应用后回到上次的对话，面板右上角的“历史对话”可以切换和删除；最多保留 200 段，超出后删掉最久没有更新的。记录里包含提问、回答和只读查询的结果，以明文保存，删除记录即删除对应文件。
 
@@ -126,7 +129,7 @@ src/
   main/          Electron 主进程
     db/          驱动：mysql2（MySQL、Doris、SelectDB）/ pg / node:sqlite / Elasticsearch REST（无原生依赖），连接与会话管理，SSH 隧道（ssh2）
     ai/          Claude 客户端、上下文构建、带工具的流式对话循环、⌘K 内联生成
-    store.ts     连接、设置、历史、SSH 主机指纹（JSON 文件，敏感字段经钥匙串加密）
+    store.ts     连接、设置、历史、SSH 主机指纹、业务备注（JSON 文件，敏感字段经钥匙串加密）
     ipc.ts       IPC 处理器、原生菜单与对话框
   preload/       contextBridge 暴露 window.api（sandbox + contextIsolation）
   renderer/      React 界面：对象树、标签页、虚拟滚动表格、CodeMirror 编辑器、AI 面板
@@ -147,6 +150,7 @@ npm run typecheck
 - `node e2e/smoke-extra.mjs` 测 Doris 和 Elasticsearch 的界面流程，会按当前在线的服务选择测试内容。
 - `node e2e/smoke-redis.mjs` 测 Redis 的界面流程（需要 `docker compose up -d redis`，只使用并会清空 db15）；`tests/redis.test.ts` 的集成用例同样只用 db15。
 - `node e2e/smoke-safety.mjs` 测生产连接保护（不依赖 docker）：生产 + 只读 SQLite 连接的徽标与色条、`DELETE` 被拒、表数据不可编辑，以及非只读生产连接上的写语句确认。
+- `node e2e/smoke-annotations.mjs` 测业务备注（不依赖 docker）：表结构页写表说明和列备注、AI 生成备注草稿后逐条采用 / 修改 / 忽略、重启后备注仍在、向 AI 提问时请求体里的结构带上备注。`tests/annotations.test.ts` 覆盖备注的增删改与按连接清理、带备注的结构文本与降级、备注变化后重发结构、`describe_table`（含对外 MCP）带备注、草稿生成与解析。
 - `node e2e/smoke-ssh.mjs` 测 SSH 隧道（不依赖 docker 和外部 SSH 服务）：脚本里起本地跳板机（ssh2 的 `Server`）和模拟的 Elasticsearch，新建经隧道的连接并测试成功、侧边栏列出索引、跳板机换密钥后“信任新指纹”，以及 SQLite 不显示 SSH 分组。`tests/ssh.test.ts` 同样用本地跳板机覆盖密码 / 密钥认证、认证失败、目标不可达、指纹变化、断开重连；docker 示例库在线时还会经隧道连 MySQL / PostgreSQL。
 - AI 测试使用本地模拟的 Messages API（SSE），不消耗真实额度。它覆盖：工具调用、写操作拦截、参数校验、用户确认与拒绝、中途停止、拒答、401、代理转发、无凭据。
 

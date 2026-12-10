@@ -582,6 +582,55 @@ button {
   border-top: 1px solid var(--border);
   font-size: 12px;
 }
+/* 表结构页：业务备注 */
+.annot-bar {
+  gap: 8px;
+}
+.annot-table-note {
+  flex: 1;
+  min-width: 160px;
+}
+.annot-db-comment {
+  max-width: 30%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.annot-body {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.annot-drafts {
+  border-top: 1px solid var(--border);
+  max-height: 320px;
+  overflow: auto;
+  padding: 6px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--bg-subtle);
+}
+.annot-draft {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.annot-draft-name {
+  width: 140px;
+  flex-shrink: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.annot-draft .input {
+  flex: 1;
+}
 
 /* ---------- 结果面板 ---------- */
 

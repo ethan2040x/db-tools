@@ -9,6 +9,7 @@ import type {
   ConversationMeta,
   ConversationRecord,
   ConversationSaveInput,
+  DatabaseAnnotations,
   DbObject,
   ExecuteRequest,
   ExecuteResponse,
@@ -18,6 +19,7 @@ import type {
   SchemaSnapshot,
   SettingsPublic,
   SettingsUpdate,
+  TableAnnotation,
   TableDataRequest,
   TableDataResponse,
   TableDetail,
@@ -47,6 +49,12 @@ export interface DbToolsApi {
     tableCount(req: TableDataRequest): Promise<number>
     applyChanges(req: ApplyChangesRequest): Promise<number>
     dropOrTruncate(ref: TableRef, action: 'drop' | 'truncate', objectType: 'table' | 'view'): Promise<void>
+  }
+  annotations: {
+    /** 一个库的全部业务备注，键见 annotationKey */
+    get(connectionId: string, database: string): Promise<DatabaseAnnotations>
+    /** 保存一张表的业务备注；内容全空或传 null 时删除。返回保存后的备注 */
+    save(ref: TableRef, annotation: TableAnnotation | null): Promise<TableAnnotation | null>
   }
   query: {
     execute(req: ExecuteRequest): Promise<ExecuteResponse>

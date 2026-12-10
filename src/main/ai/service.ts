@@ -2,21 +2,23 @@ import Anthropic from '@anthropic-ai/sdk'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { AiChatRequest, AiContext, AiEvent, AiInlineEvent, AiInlineRequest, AiUsage, DbType } from '@shared/types'
+import type { AiChatRequest, AiContext, AiEvent, AiInlineEvent, AiInlineRequest, AiUsage, DatabaseAnnotations, DbType } from '@shared/types'
 import { stripCodeFence } from '@shared/sql'
+import { annotationKey } from '@shared/annotations'
+import { sqlDialect } from '@shared/types'
 import type { ConnectionManager } from '../db/manager'
-import { errorMessage } from '../db/driver'
+import { errorMessage, qualifiedName } from '../db/driver'
 import { type AcpLaunch, AcpSession } from './agent-acp'
 import { runClaudeAgentInline, runClaudeAgentTurn } from './agent-claude'
 import { runCodexTurn } from './agent-codex'
 import { type AiConfig, createClient, describeAiError } from './client'
-import { contextBlock, schemaBlock } from './context'
+import { contextBlock, resultForModel, schemaBlock } from './context'
 import { AgentError, type AgentTurnResult, type ChatEmit, type DistributiveOmit } from './events'
 import { childEnv, findExecutable } from './executables'
 import type { ConversationStore } from './history'
-import { CHAT_SYSTEM_PROMPT, INLINE_SYSTEM_PROMPT, agentPreamble } from './prompts'
+import { ANNOTATE_SYSTEM_PROMPT, CHAT_SYSTEM_PROMPT, INLINE_SYSTEM_PROMPT, agentPreamble } from './prompts'
 import { SESSION_MCP_NAME, SessionMcp, type SessionMcpEndpoint } from '../mcp/session'
-import { DB_TOOL_DESCRIPTIONS, DB_TOOL_JSON_SCHEMAS, DB_TOOL_NAMES, type ToolTarget, runDbTool } from './tools'
+import { DB_TOOL_DESCRIPTIONS, DB_TOOL_JSON_SCHEMAS, DB_TOOL_NAMES, type ToolTarget, formatTableDetail, runDbTool } from './tools'
 
 type BetaMessage = Anthropic.Beta.Messages.BetaMessage
 type BetaMessageParam = Anthropic.Beta.Messages.BetaMessageParam
@@ -24,6 +26,39 @@ type BetaTool = Anthropic.Beta.Messages.BetaTool
 type BetaToolUseBlock = Anthropic.Beta.Messages.BetaToolUseBlock
 type BetaToolResultBlockParam = Anthropic.Beta.Messages.BetaToolResultBlockParam
 type BetaContentBlockParam = Anthropic.Beta.Messages.BetaContentBlockParam
+
+/** 「AI 生成备注」最多取的样例行数 */
+const ANNOTATE_SAMPLE_ROWS = 5
+
+/** 「AI 生成备注」取样例数据的只读查询；Redis 不单独取（键分组的结构里已有示例键），返回 undefined */
+export function sampleQuery(dialect: DbType, ref: { database: string; schema?: string; table: string }): string | undefined {
+  const sql = sqlDialect(dialect)
+  if (sql) return `SELECT * FROM ${qualifiedName(sql, ref)} LIMIT ${ANNOTATE_SAMPLE_ROWS}`
+  if (dialect === 'elasticsearch') return `GET /${encodeURIComponent(ref.table)}/_search\n{"size": ${ANNOTATE_SAMPLE_ROWS}}`
+  return undefined
+}
+
+/**
+ * 结构快照的哈希（schemaKey 的一部分）。业务备注也计入：用户改了备注，下一轮要重新发送结构。
+ * 没有任何备注时只哈希结构文本（与加备注功能之前的口径一致，旧对话升级后不会多发一次结构）；
+ * 有备注时按键排序后序列化，键的顺序变化不会触发重发。
+ */
+export function schemaHash(block: string, annotations: DatabaseAnnotations): string {
+  const h = createHash('sha1').update(block)
+  if (Object.keys(annotations).length > 0) h.update('\u0000').update(stableStringify(annotations))
+  return h.digest('hex')
+}
+
+function stableStringify(v: unknown): string {
+  if (v === null || typeof v !== 'object') return JSON.stringify(v)
+  if (Array.isArray(v)) return `[${v.map(stableStringify).join(',')}]`
+  const obj = v as Record<string, unknown>
+  return `{${Object.keys(obj)
+    .sort()
+    .filter((k) => obj[k] !== undefined)
+    .map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`)
+    .join(',')}}`
+}
 
 /** 一轮对话中最多的工具调用回合数 */
 const MAX_TOOL_ROUNDS = 15
@@ -212,8 +247,9 @@ export class AiService {
       if (database) {
         try {
           const snap = await this.deps.manager.schemaSnapshot(ctx.connectionId, database)
-          const block = schemaBlock(snap, dialect)
-          const key = `${ctx.connectionId}::${database}::${createHash('sha1').update(block).digest('hex')}`
+          const annotations = this.deps.manager.annotations(ctx.connectionId, database)
+          const block = schemaBlock(snap, dialect, annotations)
+          const key = `${ctx.connectionId}::${database}::${schemaHash(block, annotations)}`
           if (!conv || conv.schemaKey !== key) {
             parts.push(block)
             if (conv) conv.schemaKey = key
@@ -371,12 +407,18 @@ export class AiService {
   }
 
   /** 用 agent 做不带工具的一次性生成，返回完整文本 */
-  private async agentInline(cfg: AiConfig, userText: string, abort: AbortController, onDelta: (text: string) => void): Promise<string> {
+  private async agentInline(
+    cfg: AiConfig,
+    system: string,
+    userText: string,
+    abort: AbortController,
+    onDelta: (text: string) => void
+  ): Promise<string> {
     const cwd = this.agentWorkdir()
     if (cfg.agentKind === 'claude') {
-      return runClaudeAgentInline({ cfg, system: INLINE_SYSTEM_PROMPT, userText, cwd, abort, onDelta })
+      return runClaudeAgentInline({ cfg, system, userText, cwd, abort, onDelta })
     }
-    const prompt = `${agentPreamble(INLINE_SYSTEM_PROMPT, null)}\n\n${userText}`
+    const prompt = `${agentPreamble(system, null)}\n\n${userText}`
     let out = ''
     const emit: ChatEmit = (e) => {
       if (e.type !== 'text_delta') return
@@ -527,9 +569,12 @@ export class AiService {
     this.inlineAborts.set(req.requestId, abort)
     const cfg = this.deps.getConfig()
     try {
-      const text = await this.buildUserText(undefined, req.context, `需求：${req.instruction}`)
+      const system = req.annotate ? ANNOTATE_SYSTEM_PROMPT : INLINE_SYSTEM_PROMPT
+      const text = req.annotate
+        ? await this.buildAnnotateText(req.context, req.annotate, req.instruction)
+        : await this.buildUserText(undefined, req.context, `需求：${req.instruction}`)
       if (cfg.backend === 'agent') {
-        const out = await this.agentInline(cfg, text, abort, (delta) => emit({ type: 'delta', text: delta }))
+        const out = await this.agentInline(cfg, system, text, abort, (delta) => emit({ type: 'delta', text: delta }))
         if (abort.signal.aborted) throw new AgentError('已取消')
         emit({ type: 'done', sql: stripCodeFence(out) })
         return
@@ -539,7 +584,7 @@ export class AiService {
         {
           model: cfg.model,
           max_tokens: 16000,
-          system: INLINE_SYSTEM_PROMPT,
+          system,
           messages: [{ role: 'user', content: text }],
           thinking: { type: 'adaptive' },
           output_config: { effort: cfg.effort },
@@ -561,6 +606,37 @@ export class AiService {
     } finally {
       this.inlineAborts.delete(req.requestId)
     }
+  }
+
+  /**
+   * 「AI 生成备注」的输入：一张表的结构（含已有备注）+ 不超过 5 行样例数据。
+   * 样例走驱动的只读执行（runReadonly），不经过任何写库通道。
+   */
+  private async buildAnnotateText(ctx: AiContext, target: { schema?: string; table: string }, instruction: string): Promise<string> {
+    if (!ctx.connectionId) throw new Error('没有选中数据库连接')
+    const connectionId = ctx.connectionId
+    const serverVersion = await this.serverVersion(connectionId)
+    const driver = await this.deps.manager.ready(connectionId)
+    const dialect = driver.type
+    const database = ctx.database || this.deps.manager.defaultDatabase(connectionId) || ''
+    const schema = dialect === 'postgres' ? target.schema || 'public' : undefined
+    const detail = await this.deps.manager.describeTable({ connectionId, database, schema, table: target.table })
+    const ann = this.deps.manager.annotations(connectionId, database)[annotationKey(dialect, schema, target.table)]
+    let samples: string
+    const sampleText = sampleQuery(dialect, { database, schema, table: target.table })
+    if (!sampleText) samples = '（这类数据库不单独取样例，结构里已包含示例）'
+    else {
+      try {
+        const check = driver.checkReadonly(sampleText)
+        if (!check.ok) throw new Error(check.reason)
+        samples = resultForModel(await driver.runReadonly(database, sampleText, ANNOTATE_SAMPLE_ROWS), ANNOTATE_SAMPLE_ROWS)
+      } catch (e) {
+        samples = `（读取样例数据失败：${errorMessage(e)}）`
+      }
+    }
+    const header = contextBlock({ ctx: { connectionId, database }, dialect, connectionName: this.deps.connectionName(connectionId), serverVersion })
+    const extra = instruction.trim() ? `\n\n补充要求：${instruction.trim()}` : ''
+    return `${header}\n\n<table>\n${formatTableDetail(detail, ann)}\n</table>\n\n<samples rows="${ANNOTATE_SAMPLE_ROWS}">\n${samples}\n</samples>\n\n请为表 ${target.table} 及其每一列写业务备注草稿。${extra}`
   }
 
   cancelInline(requestId: string): void {

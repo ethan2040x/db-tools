@@ -236,6 +236,17 @@ export interface SchemaSnapshot {
   }>
 }
 
+/** 一张表的业务备注（用户自己写的说明，和数据库自带的注释分开保存） */
+export interface TableAnnotation {
+  /** 表说明 */
+  note?: string
+  /** 列名 → 说明 */
+  columns: Record<string, string>
+}
+
+/** 一个库的全部业务备注，键见 annotationKey（PostgreSQL 为 schema.表名，其他为表名） */
+export type DatabaseAnnotations = Record<string, TableAnnotation>
+
 /** 单元格值：已在主进程中归一化为可展示的原始类型 */
 export type CellValue = string | number | boolean | null
 
@@ -416,6 +427,11 @@ export interface AiInlineRequest {
   requestId: string
   instruction: string
   context: AiContext
+  /**
+   * 生成业务备注草稿（表结构页的「AI 生成备注」）：给出时忽略编辑器内容，
+   * 按这张表的结构和不超过 5 行样例数据输出 JSON，done 事件的 sql 字段即为 JSON 文本
+   */
+  annotate?: { schema?: string; table: string }
 }
 
 export type AiEvent =

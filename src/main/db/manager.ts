@@ -2,6 +2,7 @@ import type {
   ApplyChangesRequest,
   ConnectionInfo,
   ConnectionInput,
+  DatabaseAnnotations,
   DbObject,
   ExecuteRequest,
   ExecuteResponse,
@@ -223,6 +224,11 @@ export class ConnectionManager {
     const snap = await this.use(connectionId, (d) => d.schemaSnapshot(database))
     this.snapshots.set(key, { at: Date.now(), snap })
     return snap
+  }
+
+  /** 一个库的业务备注（本机 annotations.json；AI 上下文和 describe_table 用） */
+  annotations(connectionId: string, database: string): DatabaseAnnotations {
+    return this.store.getAnnotations(connectionId, database)
   }
 
   // ---------- 表数据 ----------

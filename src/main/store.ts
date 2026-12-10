@@ -7,14 +7,17 @@ import type {
   AiBackend,
   ConnectionInfo,
   ConnectionInput,
+  DatabaseAnnotations,
   EffortSetting,
   HistoryEntry,
   SettingsPublic,
   SettingsUpdate,
   SshConfig,
   SshInput,
+  TableAnnotation,
   ThemeSetting
 } from '@shared/types'
+import { normalizeAnnotation } from '@shared/annotations'
 
 /** 加解密适配器：生产环境用 Electron safeStorage（macOS 钥匙串），测试中可替换 */
 export interface SecretCodec {
@@ -96,11 +99,15 @@ const DEFAULT_SETTINGS: StoredSettings = {
 
 const MAX_HISTORY = 500
 
+/** annotations.json：连接 id → 库 → 表（见 annotationKey）→ 备注 */
+type StoredAnnotations = Record<string, Record<string, DatabaseAnnotations>>
+
 export class AppStore implements HostKeyStore {
   private connections: StoredConnection[]
   private settings: StoredSettings
   private history: HistoryEntry[]
   private knownHosts: Record<string, KnownHostRecord>
+  private annotations: StoredAnnotations
 
   constructor(
     private readonly dir: string,
@@ -117,6 +124,42 @@ export class AppStore implements HostKeyStore {
     }
     this.history = this.read<HistoryEntry[]>('history.json', [])
     this.knownHosts = this.read<Record<string, KnownHostRecord>>('known_hosts.json', {})
+    this.annotations = this.readAnnotations()
+  }
+
+  /**
+   * 读 annotations.json：解析失败时先把原文件改名备份（annotations.json.corrupt-<时间戳>）再从空开始，
+   * 不静默覆盖用户写的内容；读入后逐条规范化，结构不对的条目丢弃。
+   */
+  private readAnnotations(): StoredAnnotations {
+    const p = join(this.dir, 'annotations.json')
+    if (!existsSync(p)) return {}
+    let data: unknown
+    try {
+      data = JSON.parse(readFileSync(p, 'utf8'))
+    } catch {
+      data = undefined
+    }
+    if (!isPlainObject(data)) {
+      try {
+        renameSync(p, `${p}.corrupt-${Date.now()}`)
+      } catch {
+        // 备份失败也不影响启动；之后保存时会覆盖
+      }
+      return {}
+    }
+    const out: StoredAnnotations = {}
+    for (const [connId, byDb] of Object.entries(data)) {
+      if (!isPlainObject(byDb)) continue
+      for (const [db, tables] of Object.entries(byDb)) {
+        if (!isPlainObject(tables)) continue
+        for (const [key, raw] of Object.entries(tables)) {
+          const ann = normalizeAnnotation(raw)
+          if (ann && key) ((out[connId] ??= {})[db] ??= {})[key] = ann
+        }
+      }
+    }
+    return out
   }
 
   private read<T>(file: string, fallback: T): T {
@@ -234,6 +277,34 @@ export class AppStore implements HostKeyStore {
   deleteConnection(id: string): void {
     this.connections = this.connections.filter((x) => x.id !== id)
     this.write('connections.json', this.connections)
+    // 连接删掉后它的业务备注也一起清掉
+    if (this.annotations[id]) {
+      delete this.annotations[id]
+      this.write('annotations.json', this.annotations)
+    }
+  }
+
+  // ---------- 业务备注 ----------
+
+  /** 一个库的全部备注（返回副本） */
+  getAnnotations(connectionId: string, database: string): DatabaseAnnotations {
+    const db = this.annotations[connectionId]?.[database]
+    return db ? structuredClone(db) : {}
+  }
+
+  /** 保存一张表的备注；内容全空（或传 null）时删除这张表的备注。返回保存后的备注 */
+  saveTableAnnotation(connectionId: string, database: string, key: string, input: TableAnnotation | null): TableAnnotation | null {
+    if (!this.connections.some((c) => c.id === connectionId)) throw new Error('连接不存在或已被删除')
+    if (!key) throw new Error('缺少表名')
+    const ann = normalizeAnnotation(input)
+    const byDb = (this.annotations[connectionId] ??= {})
+    const tables = (byDb[database] ??= {})
+    if (ann) tables[key] = ann
+    else delete tables[key]
+    if (Object.keys(tables).length === 0) delete byDb[database]
+    if (Object.keys(byDb).length === 0) delete this.annotations[connectionId]
+    this.write('annotations.json', this.annotations)
+    return ann ? structuredClone(ann) : null
   }
 
   // ---------- SSH 主机指纹 ----------
@@ -323,6 +394,10 @@ function mergeAgents(
   const out = { ...base }
   for (const kind of Object.keys(base) as AgentKind[]) out[kind] = { ...base[kind], ...(patch?.[kind] ?? {}) }
   return out
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === 'object' && !Array.isArray(v)
 }
 
 function clamp(v: number, min: number, max: number): number {
