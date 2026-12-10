@@ -4,6 +4,17 @@
 # Elasticsearch  127.0.0.1:19200  elastic / dbtools   索引 orders、products
 # Redis          127.0.0.1:16379  无密码              示例键由 tests/redis.test.ts 写入 db15
 # Doris          127.0.0.1:19030  root（无密码）       库 shop（MySQL 协议）
+#
+# 以下两组默认不启动，只在跑 Redis Cluster / Sentinel 的集成测试时按 profile 启动（务必写出服务名，否则会把上面的服务一起拉起来）：
+#   docker compose --profile redis-cluster up -d redis-cluster-1 redis-cluster-2 redis-cluster-3 redis-cluster-init
+#   docker compose --profile redis-sentinel up -d redis-sentinel-master redis-sentinel-replica redis-sentinel
+# 用完后停止并删除（含匿名卷），不要用 docker compose down（会删掉上面的示例库）：
+#   docker compose --profile redis-cluster --profile redis-sentinel rm -s -f -v redis-cluster-1 redis-cluster-2 redis-cluster-3 redis-cluster-init redis-sentinel-master redis-sentinel-replica redis-sentinel
+# Redis Cluster   127.0.0.1:17001-17003（3 主 0 从，总线端口 27001-27003）
+# Redis Sentinel  主 127.0.0.1:17011、从 127.0.0.1:17012、哨兵 127.0.0.1:17021，主节点名 mymaster；
+#                 另有一个故意写成假地址 127.0.0.1:16999 的主节点名 natdemo，用来验证「地址映射」
+# 每组节点共用第一个容器的网络命名空间：节点之间用 127.0.0.1 互相访问，通告给客户端的也是 127.0.0.1 和宿主机上相同的端口，
+# 所以 macOS 的 Docker Desktop 上也能从宿主机直接连（容器内网地址在宿主机上不可达）。
 services:
   mysql:
     image: mysql:8.4
@@ -49,3 +60,78 @@ services:
       FE_HEAP: 768m
       BE_CONFIG_EXTRA: "mem_limit = 1800M"
     ports: ["127.0.0.1:19030:9030", "127.0.0.1:18030:8030"]
+
+  # ---------------- Redis Cluster（profile: redis-cluster） ----------------
+  redis-cluster-1:
+    image: redis:8-alpine
+    container_name: dbtools-sample-redis-cluster-1
+    profiles: [redis-cluster]
+    command: [redis-server, --port, "17001", --cluster-enabled, "yes", --cluster-config-file, nodes-17001.conf, --cluster-announce-ip, 127.0.0.1, --cluster-bus-port-protected-mode, "no", --protected-mode, "no", --save, "", --appendonly, "no"]
+    ports: ["127.0.0.1:17001-17003:17001-17003", "127.0.0.1:27001-27003:27001-27003"]
+  redis-cluster-2:
+    image: redis:8-alpine
+    container_name: dbtools-sample-redis-cluster-2
+    profiles: [redis-cluster]
+    network_mode: "service:redis-cluster-1"
+    depends_on: [redis-cluster-1]
+    command: [redis-server, --port, "17002", --cluster-enabled, "yes", --cluster-config-file, nodes-17002.conf, --cluster-announce-ip, 127.0.0.1, --cluster-bus-port-protected-mode, "no", --protected-mode, "no", --save, "", --appendonly, "no"]
+  redis-cluster-3:
+    image: redis:8-alpine
+    container_name: dbtools-sample-redis-cluster-3
+    profiles: [redis-cluster]
+    network_mode: "service:redis-cluster-1"
+    depends_on: [redis-cluster-1]
+    command: [redis-server, --port, "17003", --cluster-enabled, "yes", --cluster-config-file, nodes-17003.conf, --cluster-announce-ip, 127.0.0.1, --cluster-bus-port-protected-mode, "no", --protected-mode, "no", --save, "", --appendonly, "no"]
+  # 一次性：等三个节点起来后建集群（已建好时直接退出）
+  redis-cluster-init:
+    image: redis:8-alpine
+    container_name: dbtools-sample-redis-cluster-init
+    profiles: [redis-cluster]
+    network_mode: "service:redis-cluster-1"
+    depends_on: [redis-cluster-1, redis-cluster-2, redis-cluster-3]
+    restart: "no"
+    entrypoint:
+      - sh
+      - -c
+      - |
+        for p in 17001 17002 17003; do until redis-cli -p $$p ping >/dev/null 2>&1; do sleep 0.5; done; done
+        redis-cli -p 17001 cluster info | grep -q cluster_state:ok && exit 0
+        redis-cli --cluster create 127.0.0.1:17001 127.0.0.1:17002 127.0.0.1:17003 --cluster-replicas 0 --cluster-yes
+        until redis-cli -p 17001 cluster info | grep -q cluster_state:ok; do sleep 0.5; done
+        echo cluster ready
+
+  # ---------------- Redis Sentinel（profile: redis-sentinel） ----------------
+  redis-sentinel-master:
+    image: redis:8-alpine
+    container_name: dbtools-sample-redis-sentinel-master
+    profiles: [redis-sentinel]
+    command: [redis-server, --port, "17011", --replica-announce-ip, 127.0.0.1, --protected-mode, "no", --save, "", --appendonly, "no"]
+    ports: ["127.0.0.1:17011-17012:17011-17012", "127.0.0.1:17021:17021"]
+  redis-sentinel-replica:
+    image: redis:8-alpine
+    container_name: dbtools-sample-redis-sentinel-replica
+    profiles: [redis-sentinel]
+    network_mode: "service:redis-sentinel-master"
+    depends_on: [redis-sentinel-master]
+    command: [redis-server, --port, "17012", --replicaof, 127.0.0.1, "17011", --replica-announce-ip, 127.0.0.1, --protected-mode, "no", --save, "", --appendonly, "no"]
+  redis-sentinel:
+    image: redis:8-alpine
+    container_name: dbtools-sample-redis-sentinel
+    profiles: [redis-sentinel]
+    network_mode: "service:redis-sentinel-master"
+    depends_on: [redis-sentinel-master, redis-sentinel-replica]
+    # 哨兵会改写配置文件，所以启动时在容器里生成一份
+    entrypoint:
+      - sh
+      - -c
+      - |
+        cat > /tmp/sentinel.conf <<'CONF'
+        port 17021
+        protected-mode no
+        sentinel announce-ip 127.0.0.1
+        sentinel monitor mymaster 127.0.0.1 17011 1
+        sentinel down-after-milliseconds mymaster 3000
+        sentinel failover-timeout mymaster 10000
+        sentinel monitor natdemo 127.0.0.1 16999 1
+        CONF
+        exec redis-sentinel /tmp/sentinel.conf

@@ -1,7 +1,18 @@
 import { useEffect, useState } from 'react'
 import { CheckCircle2, FilePlus2, FolderOpen, Loader2, ShieldCheck, XCircle } from 'lucide-react'
-import type { ConnectionEnv, ConnectionInput, DbType, SshAuthMode, SshInput } from '@shared/types'
-import { CONNECTION_COLORS, CONNECTION_ENVS, DB_TYPES, DB_TYPE_LABEL, DEFAULT_PORT, ENV_DEFAULT_COLOR, ENV_LABEL, SSH_DEFAULT_PORT } from '@shared/types'
+import type { ConnectionEnv, ConnectionInput, DbType, RedisMode, SshAuthMode, SshInput } from '@shared/types'
+import {
+  CONNECTION_COLORS,
+  CONNECTION_ENVS,
+  DB_TYPES,
+  DB_TYPE_LABEL,
+  DEFAULT_PORT,
+  ENV_DEFAULT_COLOR,
+  ENV_LABEL,
+  REDIS_MODES,
+  SSH_DEFAULT_PORT,
+  redisModeOf
+} from '@shared/types'
 
 const DEFAULT_USER: Record<DbType, string | undefined> = {
   mysql: 'root',
@@ -16,7 +27,7 @@ const DEFAULT_USER: Record<DbType, string | undefined> = {
 const HOST_HINT: Partial<Record<DbType, string>> = {
   doris: 'FE 节点地址；端口为 FE 的 MySQL 协议端口（query_port，默认 9030）。',
   selectdb: '实例的 MySQL 协议连接地址与端口（在 SelectDB 控制台的“连接信息”中查看）。',
-  redis: '单机或主从实例的地址；暂不支持 Cluster 和 Sentinel。',
+  redis: '单机实例或主从中主节点的地址。Cluster 和 Sentinel 请在上面的「部署模式」里选择。',
   elasticsearch: '可以只填主机，也可以填完整地址，如 https://xxx.es.example.com（此时端口可留空）。'
 }
 import { api } from '../lib/api'
@@ -24,6 +35,13 @@ import { errMsg, toast } from '../lib/util'
 import { useApp } from '../store'
 
 const EMPTY: ConnectionInput = { name: '', type: 'mysql', host: '127.0.0.1', port: 3306, user: 'root', database: '' }
+
+/** 多行文本 ↔ 每行一项的列表（空行去掉） */
+const toLines = (text: string): string[] =>
+  text
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
 
 const SSH_EMPTY: SshInput = { enabled: true, host: '', port: SSH_DEFAULT_PORT, user: '', authMode: 'password' }
 
@@ -49,6 +67,11 @@ export function ConnectionDialog() {
   const [password, setPassword] = useState('')
   const [sshPassword, setSshPassword] = useState('')
   const [sshPassphrase, setSshPassphrase] = useState('')
+  // Redis Cluster / Sentinel：多行输入先按文本保存，提交时再拆成列表
+  const [nodesText, setNodesText] = useState('')
+  const [sentinelsText, setSentinelsText] = useState('')
+  const [natMapText, setNatMapText] = useState('')
+  const [sentinelPassword, setSentinelPassword] = useState('')
   const [testing, setTesting] = useState(false)
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
   const [saving, setSaving] = useState(false)
@@ -60,6 +83,10 @@ export function ConnectionDialog() {
     setPassword('')
     setSshPassword('')
     setSshPassphrase('')
+    setNodesText(editing?.nodes?.join('\n') ?? '')
+    setSentinelsText(editing?.sentinels?.join('\n') ?? '')
+    setNatMapText(editing?.natMap?.join('\n') ?? '')
+    setSentinelPassword('')
     setResult(null)
   }, [open, editing])
 
@@ -83,12 +110,25 @@ export function ConnectionDialog() {
   const setEnv = (env: ConnectionEnv | undefined) => set(env === 'prod' && form.env !== 'prod' ? { env, readonly: true } : { env })
 
   const setSsh = (patch: Partial<SshInput>) => set({ ssh: { ...(form.ssh ?? SSH_EMPTY), ...patch } })
-  const ssh = form.type !== 'sqlite' && form.ssh?.enabled ? form.ssh : undefined
+  const ssh = form.type !== 'sqlite' && form.ssh?.enabled && !(form.type === 'redis' && redisModeOf(form) !== 'standalone') ? form.ssh : undefined
   const savedSsh = isEdit ? editing?.ssh : undefined
 
   const isEs = form.type === 'elasticsearch'
   const isRedis = form.type === 'redis'
   const apiKeyMode = isEs && form.authMode === 'apikey'
+  const redisMode = redisModeOf(form)
+  // Cluster / Sentinel 的节点地址由服务端返回，SSH 隧道无法逐一改写（主进程同样会拒绝）
+  const sshBlocked = isRedis && redisMode !== 'standalone'
+  const setText = (setter: (v: string) => void) => (v: string) => {
+    setter(v)
+    setResult(null)
+  }
+  const defaultName = (): string => {
+    if (form.type === 'sqlite') return form.filePath?.split('/').pop() ?? 'SQLite'
+    if (isRedis && redisMode === 'cluster') return toLines(nodesText)[0] ?? 'Redis Cluster'
+    if (isRedis && redisMode === 'sentinel') return form.masterName?.trim() || 'Redis Sentinel'
+    return `${form.host}:${form.port}`
+  }
 
   // 编辑时密码留空表示不修改
   const input = (): ConnectionInput => ({
@@ -104,14 +144,23 @@ export function ConnectionDialog() {
     color: form.color,
     readonly: !!form.readonly,
     user: form.type === 'elasticsearch' && form.authMode === 'apikey' ? undefined : form.user,
-    name: form.name.trim() || (form.type === 'sqlite' ? (form.filePath?.split('/').pop() ?? 'SQLite') : `${form.host}:${form.port}`),
+    name: form.name.trim() || defaultName(),
     password: password ? password : isEdit && editing?.hasPassword ? undefined : '',
+    // Redis 部署模式：单机不写 redisMode（与旧数据一致）；只带当前模式用得到的字段。哨兵密码留空表示不修改
+    redisMode: isRedis && redisMode !== 'standalone' ? redisMode : undefined,
+    nodes: isRedis && redisMode === 'cluster' ? toLines(nodesText) : undefined,
+    sentinels: isRedis && redisMode === 'sentinel' ? toLines(sentinelsText) : undefined,
+    masterName: isRedis && redisMode === 'sentinel' ? form.masterName?.trim() : undefined,
+    sentinelPassword:
+      isRedis && redisMode === 'sentinel' ? (sentinelPassword ? sentinelPassword : isEdit && editing?.hasSentinelPassword ? undefined : '') : undefined,
+    natMap: sshBlocked ? toLines(natMapText) : undefined,
     // SQLite 不适用；从没配过 SSH 的连接不写这个字段。SSH 密码和口令同样是留空表示不修改
     ssh:
       form.type === 'sqlite' || !form.ssh
         ? undefined
         : {
-            enabled: !!form.ssh.enabled,
+            // Redis Cluster / Sentinel 不支持隧道：保留填过的跳板机信息，但不启用
+            enabled: !!form.ssh.enabled && !sshBlocked,
             host: form.ssh.host,
             port: form.ssh.port,
             user: form.ssh.user,
@@ -220,6 +269,79 @@ export function ConnectionDialog() {
             </div>
           ) : (
             <>
+              {isRedis && (
+                <div className="form-row">
+                  <label>部署模式</label>
+                  <div className="segmented">
+                    {REDIS_MODES.map((m) => (
+                      <button key={m.value} className={redisMode === m.value ? 'on' : ''} onClick={() => set({ redisMode: m.value as RedisMode })}>
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {isRedis && redisMode === 'cluster' && (
+                <div className="form-row">
+                  <label>节点</label>
+                  <textarea
+                    className="textarea mono"
+                    rows={3}
+                    spellCheck={false}
+                    placeholder={'10.0.0.1:7000\n10.0.0.2:7000'}
+                    value={nodesText}
+                    onChange={(e) => setText(setNodesText)(e.target.value)}
+                  />
+                  <div className="hint">填写一个或多个节点（主机:端口，每行一个），其余节点从集群自动发现。Cluster 只有 db0。</div>
+                </div>
+              )}
+              {isRedis && redisMode === 'sentinel' && (
+                <>
+                  <div className="form-row">
+                    <label>哨兵</label>
+                    <textarea
+                      className="textarea mono"
+                      rows={3}
+                      spellCheck={false}
+                      placeholder={'10.0.0.1:26379\n10.0.0.2:26379'}
+                      value={sentinelsText}
+                      onChange={(e) => setText(setSentinelsText)(e.target.value)}
+                    />
+                    <div className="hint">哨兵地址（主机:端口，每行一个，端口默认 26379）。连接时先问哨兵当前的主节点，主从切换后自动连到新主。</div>
+                  </div>
+                  <div className="form-row">
+                    <label>主节点名称</label>
+                    <input className="input" placeholder="mymaster" value={form.masterName ?? ''} onChange={(e) => set({ masterName: e.target.value })} />
+                  </div>
+                  <div className="form-row">
+                    <label>哨兵密码</label>
+                    <input
+                      className="input"
+                      type="password"
+                      placeholder={isEdit && editing?.hasSentinelPassword ? '已保存（留空则不修改）' : '哨兵没有设置密码时留空'}
+                      value={sentinelPassword}
+                      onChange={(e) => setText(setSentinelPassword)(e.target.value)}
+                    />
+                  </div>
+                </>
+              )}
+              {sshBlocked && (
+                <div className="form-row">
+                  <label>地址映射</label>
+                  <textarea
+                    className="textarea mono"
+                    rows={2}
+                    spellCheck={false}
+                    placeholder="可选，例如 10.0.1.2:6379=127.0.0.1:17001"
+                    value={natMapText}
+                    onChange={(e) => setText(setNatMapText)(e.target.value)}
+                  />
+                  <div className="hint">
+                    可选。服务端返回的{redisMode === 'cluster' ? '节点' : '主节点'}地址本机连不上时（云上或容器里常见，返回的是内网地址），每行写一条「内网地址:端口=可达地址:端口」。不填就直接用服务端返回的地址。
+                  </div>
+                </div>
+              )}
+              {!sshBlocked && (
               <div className="form-row">
                 <label>{isEs ? '地址' : '主机'}</label>
                 <div className="form-inline">
@@ -239,7 +361,8 @@ export function ConnectionDialog() {
                   />
                 </div>
               </div>
-              {HOST_HINT[form.type] && (
+              )}
+              {!sshBlocked && HOST_HINT[form.type] && (
                 <div className="form-row" style={{ marginTop: -4 }}>
                   <div className="hint" style={{ marginTop: 0 }}>
                     {HOST_HINT[form.type]}
@@ -264,7 +387,7 @@ export function ConnectionDialog() {
                   <label>用户名</label>
                   <input
                     className="input"
-                    placeholder={isEs ? '未开启安全认证时留空' : isRedis ? '可选：Redis 6+ 的 ACL 用户名，一般留空' : ''}
+                    placeholder={isEs ? '未开启安全认证时留空' : isRedis ? `可选：Redis 6+ 的 ACL 用户名，一般留空${sshBlocked ? '（用于数据节点）' : ''}` : ''}
                     value={form.user ?? ''}
                     onChange={(e) => set({ user: e.target.value })}
                   />
@@ -284,7 +407,7 @@ export function ConnectionDialog() {
                 />
                 <div className="hint">{apiKeyMode ? '填写 API Key 的 encoded 值。' : ''}密码和 Key 都用 macOS 钥匙串加密后保存在本机。</div>
               </div>
-              {!isEs && (
+              {!isEs && !(isRedis && redisMode === 'cluster') && (
               <div className="form-row">
                 <label>默认数据库</label>
                 <input
@@ -304,10 +427,15 @@ export function ConnectionDialog() {
               </div>
               <div className="form-row">
                 <label>SSH 隧道</label>
-                <label className="form-inline" style={{ textAlign: 'left', color: 'var(--fg)' }}>
-                  <input type="checkbox" checked={!!form.ssh?.enabled} onChange={(e) => setSsh({ enabled: e.target.checked })} /> 通过 SSH 跳板机连接
+                <label className="form-inline" style={{ textAlign: 'left', color: sshBlocked ? 'var(--fg-muted)' : 'var(--fg)' }}>
+                  <input type="checkbox" disabled={sshBlocked} checked={!!form.ssh?.enabled && !sshBlocked} onChange={(e) => setSsh({ enabled: e.target.checked })} /> 通过 SSH 跳板机连接
                 </label>
                 {ssh && <div className="hint">启用后，上面的{isEs ? '地址' : '主机'}和端口按跳板机能访问到的地址填写（如内网地址）。</div>}
+                {sshBlocked && (
+                  <div className="hint">
+                    {redisMode === 'cluster' ? 'Cluster' : 'Sentinel'} 模式不支持 SSH 隧道：节点地址由服务端返回，隧道无法逐一改写。需要经跳板机访问时，请改用「单机 / 主从」模式直连主节点。
+                  </div>
+                )}
               </div>
               {ssh && (
                 <>

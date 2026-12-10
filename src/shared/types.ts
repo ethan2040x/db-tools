@@ -130,6 +130,29 @@ export function usesSshTunnel(c: { type: DbType; ssh?: { enabled?: boolean } }):
   return c.type !== 'sqlite' && !!c.ssh?.enabled
 }
 
+// ---------------- Redis 部署模式 ----------------
+
+/** Redis 的部署模式；旧数据没有该字段，视为单机（standalone） */
+export type RedisMode = 'standalone' | 'cluster' | 'sentinel'
+
+export const REDIS_MODES: { value: RedisMode; label: string }[] = [
+  { value: 'standalone', label: '单机 / 主从' },
+  { value: 'cluster', label: 'Cluster' },
+  { value: 'sentinel', label: 'Sentinel' }
+]
+
+/** 连接的 Redis 部署模式；非 Redis 连接一律视为 standalone */
+export function redisModeOf(c: { type: DbType; redisMode?: RedisMode }): RedisMode {
+  return c.type === 'redis' && (c.redisMode === 'cluster' || c.redisMode === 'sentinel') ? c.redisMode : 'standalone'
+}
+
+/** 不能与 SSH 隧道组合的连接返回原因：Cluster / Sentinel 的节点地址由服务端返回，隧道无法逐一改写 */
+export function sshUnsupportedReason(c: { type: DbType; redisMode?: RedisMode; ssh?: { enabled?: boolean } }): string | undefined {
+  const mode = redisModeOf(c)
+  if (mode === 'standalone' || !c.ssh?.enabled) return undefined
+  return `Redis ${mode === 'cluster' ? 'Cluster' : 'Sentinel'} 模式不支持 SSH 隧道：节点地址由服务端返回，隧道无法逐一改写。请取消 SSH 隧道，或改用单机模式直连主节点。`
+}
+
 /** 保存/编辑连接时使用。password 为 undefined 表示“不修改已保存的密码”。 */
 export interface ConnectionInput {
   id?: string
@@ -152,6 +175,18 @@ export interface ConnectionInput {
   readonly?: boolean
   /** 经 SSH 跳板机连接；旧数据没有该字段，视为未启用 */
   ssh?: SshInput
+  /** Redis 部署模式；旧数据没有该字段，视为 standalone */
+  redisMode?: RedisMode
+  /** Redis Cluster 的种子节点，每项 `host:port`，至少一个 */
+  nodes?: string[]
+  /** Redis Sentinel 的哨兵地址，每项 `host:port` */
+  sentinels?: string[]
+  /** Redis Sentinel 里主节点的名称（sentinel monitor 的名字） */
+  masterName?: string
+  /** 哨兵的密码：undefined 表示不修改已保存的值，空串表示清除 */
+  sentinelPassword?: string
+  /** 地址映射（Cluster / Sentinel）：每项 `服务端返回的地址:端口=可达地址:端口` */
+  natMap?: string[]
 }
 
 /** 发给渲染进程的连接信息（不含密码）。 */
@@ -170,6 +205,13 @@ export interface ConnectionInfo {
   color?: string
   readonly?: boolean
   ssh?: SshInfo
+  redisMode?: RedisMode
+  nodes?: string[]
+  sentinels?: string[]
+  masterName?: string
+  natMap?: string[]
+  /** 是否已保存哨兵密码（不发明文） */
+  hasSentinelPassword?: boolean
   hasPassword: boolean
 }
 

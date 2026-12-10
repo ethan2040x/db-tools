@@ -120,7 +120,9 @@ const READONLY_SUB: Record<string, Set<string>> = {
   MEMORY: new Set(['USAGE']),
   XINFO: new Set(['STREAM', 'GROUPS', 'CONSUMERS']),
   SLOWLOG: new Set(['GET', 'LEN']),
-  CLIENT: new Set(['ID', 'GETNAME', 'INFO'])
+  CLIENT: new Set(['ID', 'GETNAME', 'INFO']),
+  // 查看集群状态（单机上服务端会报 cluster support disabled，规则在三种模式下一致）
+  CLUSTER: new Set(['INFO', 'NODES', 'SLOTS', 'SHARDS', 'MYID', 'KEYSLOT', 'COUNTKEYSINSLOT'])
 }
 
 /** AI 自动执行前的只读检查：只放行白名单里的读取命令 */
@@ -174,8 +176,14 @@ const DANGEROUS_SUB: Record<string, Record<string, string>> = {
   CLUSTER: { RESET: '重置集群节点（CLUSTER RESET）', FAILOVER: '触发集群故障转移', FORGET: '从集群移除节点', FLUSHSLOTS: '清除节点的槽位信息' }
 }
 
-/** 用户手动执行前需要二次确认的命令 */
-export function findDangerousRedis(text: string): DangerWarning[] {
+/** Cluster 下没有键、只会发到一个主节点的危险命令（RESTORE / MIGRATE 带键，按键路由，不在此列） */
+const KEYLESS_DANGEROUS = new Set(['FLUSHALL', 'FLUSHDB', 'SHUTDOWN', 'SWAPDB', 'REPLICAOF', 'SLAVEOF', 'DEBUG', 'FAILOVER', 'CONFIG', 'SCRIPT', 'FUNCTION', 'ACL', 'CLIENT', 'CLUSTER'])
+
+/**
+ * 用户手动执行前需要二次确认的命令。
+ * cluster 为 true 时：FLUSHDB / FLUSHALL 说明会被拒绝；其他没有键的危险命令注明只作用于一个主节点。
+ */
+export function findDangerousRedis(text: string, opts: { cluster?: boolean } = {}): DangerWarning[] {
   const warnings: DangerWarning[] = []
   let cmds: RedisCommand[]
   try {
@@ -186,7 +194,13 @@ export function findDangerousRedis(text: string): DangerWarning[] {
   for (const c of cmds) {
     const [name, sub] = c.args
     const short = c.text.length > 160 ? c.text.slice(0, 160) + '…' : c.text
-    const reason = DANGEROUS[name] ?? DANGEROUS_SUB[name]?.[(sub ?? '').toUpperCase()]
+    let reason = DANGEROUS[name] ?? DANGEROUS_SUB[name]?.[(sub ?? '').toUpperCase()]
+    if (reason && opts.cluster && KEYLESS_DANGEROUS.has(name)) {
+      reason =
+        name === 'FLUSHDB' || name === 'FLUSHALL'
+          ? `${reason}：Cluster 模式下查询编辑器不执行这条命令（只会清空一个主节点），请用对象树的「清空」`
+          : `${reason}：Cluster 模式下只作用于其中一个主节点（第一个主节点），不是整个集群`
+    }
     if (reason) warnings.push({ sql: short, reason })
     else if ((name === 'DEL' || name === 'UNLINK') && c.args.length > 6) warnings.push({ sql: short, reason: `一次删除 ${c.args.length - 1} 个键` })
   }
@@ -242,4 +256,144 @@ export function redisKeyGroup(key: string): string {
 export function quoteRedisArg(arg: string): string {
   if (arg !== '' && /^[^\s"'\\]+$/.test(arg)) return arg
   return '"' + arg.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t') + '"'
+}
+
+// ---------------- Cluster / Sentinel ----------------
+
+export interface RedisAddress {
+  host: string
+  port: number
+}
+
+/** 解析 `host:port`（IPv6 写成 `[::1]:6379`）；没写端口时用 defaultPort。格式不对时抛错 */
+export function parseRedisAddress(text: string, defaultPort = 6379): RedisAddress {
+  const t = text.trim()
+  let host: string
+  let port: string | undefined
+  const v6 = /^\[([^\]]+)\](?::(\d*))?$/.exec(t)
+  if (v6) {
+    host = v6[1]
+    port = v6[2]
+  } else {
+    const i = t.lastIndexOf(':')
+    // 不带方括号的 IPv6（冒号不止一个）整体当作主机
+    if (i >= 0 && t.indexOf(':') === i) {
+      host = t.slice(0, i)
+      port = t.slice(i + 1)
+    } else host = t
+  }
+  host = host.trim()
+  if (!host || /\s/.test(host)) throw new Error(`地址「${text}」格式不对，应为 主机:端口`)
+  if (port === undefined || port === '') return { host, port: defaultPort }
+  const n = Number(port)
+  if (!/^\d+$/.test(port) || n < 1 || n > 65535) throw new Error(`地址「${text}」的端口不对，应为 1–65535 的数字`)
+  return { host, port: n }
+}
+
+/** 解析一组地址（每项一行，空行忽略）；label 用于报错，如“Cluster 节点” */
+export function parseRedisAddressList(lines: string[] | undefined, label: string, defaultPort = 6379): RedisAddress[] {
+  const out: RedisAddress[] = []
+  const seen = new Set<string>()
+  for (const line of lines ?? []) {
+    if (!line.trim()) continue
+    try {
+      const a = parseRedisAddress(line, defaultPort)
+      // 重复的地址去重
+      if (seen.has(redisNodeKey(a))) continue
+      seen.add(redisNodeKey(a))
+      out.push(a)
+    } catch (e) {
+      throw new Error(`${label}：${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+  if (out.length === 0) throw new Error(`请至少填写一个${label}（主机:端口）`)
+  return out
+}
+
+/** ioredis natMap 的键：服务端返回的 `host:port`（IPv6 不带方括号） */
+export function redisNodeKey(a: RedisAddress): string {
+  return `${a.host}:${a.port}`
+}
+
+/**
+ * 解析地址映射：每项 `服务端返回的地址:端口=可达地址:端口`，# 开头的行是注释。
+ * 返回 ioredis natMap 需要的对象；没有映射时返回 undefined（直接用服务端返回的地址）。
+ */
+export function parseRedisNatMap(lines: string[] | undefined): Record<string, RedisAddress> | undefined {
+  const map: Record<string, RedisAddress> = {}
+  const lineOf = new Map<string, number>()
+  let n = 0
+  for (const [i, raw] of (lines ?? []).entries()) {
+    const line = raw.trim()
+    if (!line || line.startsWith('#')) continue
+    const eq = line.indexOf('=')
+    if (eq < 0) throw new Error(`地址映射第 ${i + 1} 行格式不对，应为 内网地址:端口=可达地址:端口`)
+    try {
+      const from = parseRedisAddress(line.slice(0, eq), NaN)
+      const to = parseRedisAddress(line.slice(eq + 1), NaN)
+      if (Number.isNaN(from.port) || Number.isNaN(to.port)) throw new Error('两边都要写端口')
+      const key = redisNodeKey(from)
+      const first = lineOf.get(key)
+      if (first !== undefined) throw new Error(`与第 ${first} 行的源地址重复（${key}）`)
+      lineOf.set(key, i + 1)
+      map[key] = to
+      n++
+    } catch (e) {
+      throw new Error(`地址映射第 ${i + 1} 行：${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+  return n ? map : undefined
+}
+
+/**
+ * Cluster 下 SCAN 的游标：`节点序号-游标`，从 0 开始依次扫完每个主节点，跨节点不漏不重。
+ * 用户写的 0 表示从第一个节点开始。格式不对时返回 undefined。
+ */
+export function parseClusterScanCursor(cursor: string | undefined): { node: number; cursor: string } | undefined {
+  const c = (cursor ?? '').trim()
+  if (c === '0') return { node: 0, cursor: '0' }
+  const m = /^(\d+)-(\d+)$/.exec(c)
+  return m ? { node: Number(m[1]), cursor: m[2] } : undefined
+}
+
+/** 某个节点扫完一页后的下一个合并游标；全部节点都扫完时为 '0' */
+export function nextClusterScanCursor(node: number, nodeCursor: string, nodeCount: number): string {
+  if (nodeCursor !== '0') return `${node}-${nodeCursor}`
+  return node + 1 < nodeCount ? `${node + 1}-0` : '0'
+}
+
+const CROSS_SLOT_RE = /CROSSSLOT|belong to the same slot|same slots allocation group/i
+const CONNECT_RE =
+  /ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|connect ETIMEDOUT|Connection is closed|None of startup nodes is available|Failed to refresh slots cache|Too many Cluster redirections|All sentinels are unreachable|Node is disconnected|主节点不可达/i
+
+export interface RedisErrorContext {
+  mode: 'standalone' | 'cluster' | 'sentinel'
+  masterName?: string
+  /** 是否已经填写了地址映射 */
+  hasNatMap?: boolean
+}
+
+/** 把 Cluster / Sentinel 下常见的原始错误翻译成能看懂的中文提示；其他错误原样返回 */
+export function explainRedisError(message: string, ctx: RedisErrorContext): string {
+  if (ctx.mode === 'standalone' || message.includes('原始错误：')) return message
+  if (CROSS_SLOT_RE.test(message)) {
+    return `这些键不在同一个哈希槽：Redis Cluster 不支持跨槽的多键命令、事务和 Lua 脚本（包括 RENAME 到不同槽的键名）。可以给相关的键加相同的哈希标签（如 {order}:1 和 {order}:2），或改成逐个键执行。\n原始错误：${message}`
+  }
+  if (ctx.mode === 'cluster' && /SELECT is not allowed|ERR SELECT/i.test(message)) {
+    return `Redis Cluster 只有 db0，不能切换到其他库。\n原始错误：${message}`
+  }
+  if (/^READONLY\b/.test(message) && ctx.mode === 'sentinel') {
+    return `当前连接的节点已变为只读从节点（发生了主从切换）。已断开旧连接，请重新执行，下次会通过哨兵连接到新的主节点（当前库会自动恢复）。\n原始错误：${message}`
+  }
+  if (!CONNECT_RE.test(message)) return message
+  const natHint = ctx.hasNatMap
+    ? '请检查连接设置里的「地址映射」是否覆盖了服务端返回的全部节点地址。'
+    : '如果服务端返回的是内网地址（云上或容器中常见），请在连接设置的「地址映射」里把它们映射到本机可达的地址。'
+  if (ctx.mode === 'sentinel') {
+    if (/All sentinels are unreachable/i.test(message)) {
+      return `无法从哨兵取得主节点地址：哨兵都连不上，或哨兵里没有名为「${ctx.masterName ?? ''}」的主节点。请检查哨兵地址、主节点名称和哨兵密码。\n原始错误：${message}`
+    }
+    return `无法连接到哨兵返回的主节点，或连接已断开（可能发生了主从切换，下次使用时会通过哨兵重新连接）。${natHint}\n原始错误：${message}`
+  }
+  return `无法连接到 Redis Cluster 的节点。${natHint}\n原始错误：${message}`
 }

@@ -1,4 +1,3 @@
-import { Redis, type RedisOptions } from 'ioredis'
 import type {
   CellValue,
   ConnectionInput,
@@ -25,12 +24,13 @@ import {
 } from '@shared/redis'
 import type { ReadonlyCheck } from '@shared/sql'
 import { type Driver, type Session, errorMessage } from './driver'
+import { RedisTopology, type RedisClient } from './redis-topology'
 
 // Redis 没有表的概念。这里把键按第一个冒号前的前缀分组（user:*、order:*…），
 // 每个分组当作一张“表”：一行是一个键，列为 key / type / ttl / size / value。
 
 const READONLY_TIMEOUT_MS = 30_000
-/** 列分组、统计数量时最多扫描的键数，避免在大实例上长时间扫描 */
+/** 列分组、统计数量时最多扫描的键数（Cluster 下为各节点合计），避免在大实例上长时间扫描 */
 const MAX_SCAN_KEYS = 20_000
 const MAX_GROUPS = 300
 /** 集合类型预览的元素个数；元素不超过这个数的键才允许整体改写 */
@@ -86,7 +86,7 @@ export function tabulateReply(args: string[], reply: Reply, limit: number): Resu
   const upper = args.map((a) => a.toUpperCase())
   const one = (column: string, value: Reply): ResultSet => ({ columns: [{ name: column }], rows: [[cellOf(value)]], truncated: false })
 
-  if (typeof reply === 'string' && (name === 'INFO' || (name === 'CLIENT' && upper[1] === 'INFO'))) {
+  if (typeof reply === 'string' && (name === 'INFO' || ((name === 'CLIENT' || name === 'CLUSTER') && upper[1] === 'INFO'))) {
     const rows: CellValue[][] = []
     let section = ''
     for (const line of reply.split(/\r?\n/)) {
@@ -134,47 +134,47 @@ export function tabulateReply(args: string[], reply: Reply, limit: number): Resu
   return table(['#', 'value'], reply.map((v, i) => [i + 1, cellOf(v)]))
 }
 
+/** 把说明（如“节点 127.0.0.1:7000”）注在结果的第一列列名上（Cluster 下没有键的命令） */
+function withNode(rs: ResultSet, label: string | undefined): ResultSet {
+  if (!label || rs.columns.length === 0) return rs
+  const [first, ...others] = rs.columns
+  return { ...rs, columns: [{ ...first, name: `${first.name}（${label}）` }, ...others] }
+}
+
 export class RedisDriver implements Driver {
   readonly type = 'redis' as const
-  private readonly options: RedisOptions
+  /** 部署模式（单机 / Cluster / Sentinel）相关的差异都在这里 */
+  readonly topo: RedisTopology
   private readonly defaultDb: number
-  private clients = new Map<number, Redis>()
+  private clients = new Map<number, RedisClient>()
 
   constructor(cfg: ConnectionInput) {
-    this.defaultDb = redisDbIndex(cfg.database)
-    this.options = {
-      host: (cfg.host || '127.0.0.1').trim(),
-      port: cfg.port || 6379,
-      username: cfg.user?.trim() || undefined,
-      password: cfg.password || undefined,
-      // 与其他连接一致：不校验证书
-      tls: cfg.ssl ? { rejectUnauthorized: false } : undefined,
-      connectionName: 'ai-db-tools',
-      connectTimeout: 10_000,
-      lazyConnect: true,
-      maxRetriesPerRequest: 0,
-      // 断开后不自动重连：下次使用时重新建立，连接错误能立刻反馈给界面
-      retryStrategy: () => null,
-      enableReadyCheck: false
-    }
+    this.topo = new RedisTopology(cfg)
+    // Cluster 只有 db0
+    this.defaultDb = this.topo.isCluster ? 0 : redisDbIndex(cfg.database)
   }
 
-  /** 新建一个连接到指定库的客户端（调用方负责关闭） */
-  async connectClient(db: number): Promise<Redis> {
-    const client = new Redis({ ...this.options, db })
-    client.on('error', () => {}) // 错误通过命令的 Promise 抛出
+  /** 新建一个连接到指定库的客户端（调用方负责关闭）；signal 取消时放弃建连并关闭客户端 */
+  async connectClient(db: number, signal?: AbortSignal): Promise<RedisClient> {
+    return this.topo.connect(db, signal)
+  }
+
+  /** 执行并把 Cluster / Sentinel 下的原始错误翻译成中文提示 */
+  private async guard<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.topo.mode === 'standalone') return fn()
     try {
-      await client.connect()
+      return await fn()
     } catch (e) {
-      client.disconnect()
-      throw e
+      // Sentinel 主从切换后旧主变成从节点：丢掉旧连接，下次使用时重新问哨兵
+      if (/^READONLY\b/.test(errorMessage(e))) await this.close()
+      throw this.topo.explain(e)
     }
-    return client
   }
 
   /** 元数据和 AI 查询共用的客户端，每个库一个 */
-  private async client(database: string | undefined): Promise<Redis> {
+  private async client(database: string | undefined): Promise<RedisClient> {
     const db = database ? redisDbIndex(database) : this.defaultDb
+    this.topo.assertDb(db)
     const existing = this.clients.get(db)
     if (existing && existing.status === 'ready') return existing
     existing?.disconnect()
@@ -190,44 +190,54 @@ export class RedisDriver implements Driver {
     return redisDbName(this.defaultDb)
   }
 
-  async serverVersion(): Promise<string> {
-    const info = str(await (await this.client(undefined)).call('INFO', 'server'))
-    const get = (k: string) => new RegExp(`^${k}:(.*)$`, 'm').exec(info)?.[1]?.trim()
-    const valkey = get('valkey_version')
-    return valkey ? `Valkey ${valkey}` : `Redis ${get('redis_version') ?? ''}`.trim()
+  serverVersion(): Promise<string> {
+    return this.guard(async () => {
+      const c = await this.client(undefined)
+      // Cluster：逐个主节点取一次，节点连不上（如没配地址映射）时在测试连接时就能看到
+      let info = ''
+      for (const node of await this.topo.masters(c)) {
+        try {
+          const text = str(await node.call('INFO', 'server'))
+          info ||= text
+        } catch (e) {
+          if (!this.topo.isCluster) throw e
+          throw new Error(`${this.topo.nodeName(node)}：${errorMessage(e)}`)
+        }
+      }
+      const get = (k: string) => new RegExp(`^${k}:(.*)$`, 'm').exec(info)?.[1]?.trim()
+      const valkey = get('valkey_version')
+      const version = valkey ? `Valkey ${valkey}` : `Redis ${get('redis_version') ?? ''}`.trim()
+      const mode = await this.topo.describe(c)
+      return mode ? `${version}（${mode}）` : version
+    })
   }
 
   async listDatabases(): Promise<string[]> {
-    const c = await this.client(undefined)
-    let count = 16
-    try {
-      const r = (await c.call('CONFIG', 'GET', 'databases')) as unknown[]
-      const n = Number(Array.isArray(r) ? r[1] : NaN)
-      if (Number.isInteger(n) && n > 0) count = n
-    } catch {
-      // 云服务常禁用 CONFIG：根据已有数据的库推断，至少显示 16 个
-      const info = str(await c.call('INFO', 'keyspace'))
-      for (const m of info.matchAll(/^db(\d+):/gm)) count = Math.max(count, Number(m[1]) + 1)
-    }
-    return Array.from({ length: Math.min(count, 256) }, (_, i) => redisDbName(i))
+    // Cluster 只有 db0
+    if (this.topo.isCluster) return [redisDbName(0)]
+    return this.guard(async () => {
+      const c = await this.client(undefined)
+      let count = 16
+      try {
+        const r = (await c.call('CONFIG', 'GET', 'databases')) as unknown[]
+        const n = Number(Array.isArray(r) ? r[1] : NaN)
+        if (Number.isInteger(n) && n > 0) count = n
+      } catch {
+        // 云服务常禁用 CONFIG：根据已有数据的库推断，至少显示 16 个
+        const info = str(await c.call('INFO', 'keyspace'))
+        for (const m of info.matchAll(/^db(\d+):/gm)) count = Math.max(count, Number(m[1]) + 1)
+      }
+      return Array.from({ length: Math.min(count, 256) }, (_, i) => redisDbName(i))
+    })
   }
 
   async listSchemas(): Promise<string[]> {
     return []
   }
 
-  /** 扫描键（最多 cap 个）。pattern 为 glob；返回是否因达到上限而没有扫完 */
-  private async scan(c: Redis, pattern: string, cap: number, signal?: AbortSignal): Promise<{ keys: string[]; truncated: boolean }> {
-    const keys: string[] = []
-    let cursor = '0'
-    do {
-      if (signal?.aborted) throw new Error('已取消')
-      const [next, batch] = (await c.call('SCAN', cursor, 'MATCH', pattern, 'COUNT', '1000')) as [string, string[]]
-      cursor = str(next)
-      for (const k of batch) keys.push(str(k))
-      if (keys.length >= cap) return { keys: keys.slice(0, cap), truncated: cursor !== '0' }
-    } while (cursor !== '0')
-    return { keys: [...new Set(keys)], truncated: false }
+  /** 扫描键（总共最多 cap 个，Cluster 下依次扫各主节点）。pattern 为 glob；返回是否因达到上限而没有扫完 */
+  private scan(c: RedisClient, pattern: string, cap: number, signal?: AbortSignal): Promise<{ keys: string[]; truncated: boolean }> {
+    return this.topo.scan(c, pattern, cap, signal)
   }
 
   private async groups(database: string): Promise<{ name: string; count: number; type: string; sample: string }[]> {
@@ -244,26 +254,29 @@ export class RedisDriver implements Driver {
       .map(([name, v]) => ({ name, ...v }))
       .sort((a, b) => (a.name === REDIS_NO_PREFIX ? 1 : b.name === REDIS_NO_PREFIX ? -1 : b.count - a.count || a.name.localeCompare(b.name)))
       .slice(0, MAX_GROUPS)
-    const types = list.length ? await c.pipeline(list.map((g) => ['type', g.sample])).exec() : []
+    const types = await this.topo.batch(c, list.map((g) => ['type', g.sample]))
     const out = list.map((g, i) => ({ ...g, type: str(types?.[i]?.[1]) || 'unknown' }))
     if (keys.length > 0) out.unshift({ name: REDIS_ALL_KEYS, count: truncated ? await this.dbsize(c) : keys.length, type: '', sample: keys[0] })
     return out
   }
 
-  private async dbsize(c: Redis): Promise<number> {
-    return Number(await c.call('DBSIZE'))
+  /** 键数量（Cluster 下为各主节点之和） */
+  private dbsize(c: RedisClient): Promise<number> {
+    return this.topo.dbsize(c)
   }
 
-  async listObjects(database: string): Promise<DbObject[]> {
-    return (await this.groups(database)).map((g) => ({
-      name: g.name,
-      type: 'table' as const,
-      comment: g.name === REDIS_ALL_KEYS ? `${g.count.toLocaleString()} 个键 · 全部` : `${g.count.toLocaleString()} 个键 · ${g.type}`
-    }))
+  listObjects(database: string): Promise<DbObject[]> {
+    return this.guard(async () =>
+      (await this.groups(database)).map((g) => ({
+        name: g.name,
+        type: 'table' as const,
+        comment: g.name === REDIS_ALL_KEYS ? `${g.count.toLocaleString()} 个键 · 全部` : `${g.count.toLocaleString()} 个键 · ${g.type}`
+      }))
+    )
   }
 
   /** 一个分组里符合筛选条件的键（排序后），最多 MAX_SCAN_KEYS 个 */
-  private async keysOf(c: Redis, table: string, where?: string): Promise<{ keys: string[]; truncated: boolean; pattern: string }> {
+  private async keysOf(c: RedisClient, table: string, where?: string): Promise<{ keys: string[]; truncated: boolean; pattern: string }> {
     const filter = where?.trim() ?? ''
     const isGlob = /[*?[]/.test(filter)
     // 筛选条件本身是 glob 且落在分组内时，直接交给服务端匹配
@@ -286,9 +299,9 @@ export class RedisDriver implements Driver {
   }
 
   /** 读取一批键的类型、过期时间、大小和值预览 */
-  private async rowsFor(c: Redis, keys: string[]): Promise<CellValue[][]> {
+  private async rowsFor(c: RedisClient, keys: string[]): Promise<CellValue[][]> {
     if (keys.length === 0) return []
-    const meta = await c.pipeline(keys.flatMap((k) => [['type', k], ['ttl', k]])).exec()
+    const meta = await this.topo.batch(c, keys.flatMap((k) => [['type', k], ['ttl', k]]))
     const types = keys.map((_, i) => str(meta?.[i * 2]?.[1]))
     const n = String(PREVIEW_ITEMS)
     const valueCmds = keys.map((k, i): string[][] => {
@@ -309,7 +322,7 @@ export class RedisDriver implements Driver {
           return [['exists', k], ['exists', k]]
       }
     })
-    const values = await c.pipeline(valueCmds.flat()).exec()
+    const values = await this.topo.batch(c, valueCmds.flat())
     return keys.map((k, i) => {
       const size = values?.[i * 2]?.[1]
       const v = values?.[i * 2 + 1]?.[1] as any
@@ -344,7 +357,11 @@ export class RedisDriver implements Driver {
     })
   }
 
-  async tableData(req: TableDataRequest): Promise<TableDataResponse> {
+  tableData(req: TableDataRequest): Promise<TableDataResponse> {
+    return this.guard(() => this.tableDataOf(req))
+  }
+
+  private async tableDataOf(req: TableDataRequest): Promise<TableDataResponse> {
     const c = await this.client(req.ref.database)
     const { keys, truncated, pattern } = await this.keysOf(c, req.ref.table, req.where)
     if (req.orderBy === 'key' && req.orderDir === 'DESC') keys.reverse()
@@ -369,10 +386,12 @@ export class RedisDriver implements Driver {
     }
   }
 
-  async tableCount(req: TableDataRequest): Promise<number> {
-    const c = await this.client(req.ref.database)
-    if (req.ref.table === REDIS_ALL_KEYS && !req.where?.trim()) return this.dbsize(c)
-    return (await this.keysOf(c, req.ref.table, req.where)).keys.length
+  tableCount(req: TableDataRequest): Promise<number> {
+    return this.guard(async () => {
+      const c = await this.client(req.ref.database)
+      if (req.ref.table === REDIS_ALL_KEYS && !req.where?.trim()) return this.dbsize(c)
+      return (await this.keysOf(c, req.ref.table, req.where)).keys.length
+    })
   }
 
   /** 把表格里填写的值写成指定类型的键（调用方保证键此时不存在或可以覆盖） */
@@ -419,14 +438,12 @@ export class RedisDriver implements Driver {
     return ['expire', key, String(Math.max(1, Math.floor(n)))]
   }
 
-  private async atomic(c: Redis, commands: string[][]): Promise<void> {
-    const res = await c.multi(commands).exec()
-    const failed = res?.find(([err]) => err)
-    if (failed?.[0]) throw failed[0]
+  private atomic(c: RedisClient, commands: string[][]): Promise<void> {
+    return this.topo.atomic(c, commands)
   }
 
   async applyChanges(ref: TableRef, changes: RowChange[]): Promise<number> {
-    const c = await this.client(ref.database)
+    const c = await this.guard(() => this.client(ref.database))
     let done = 0
     for (const [i, ch] of changes.entries()) {
       try {
@@ -473,37 +490,31 @@ export class RedisDriver implements Driver {
         }
         done++
       } catch (e) {
-        throw new Error(`第 ${i + 1} 条修改失败：${errorMessage(e)}${done > 0 ? `\n（前 ${done} 条修改已生效，Redis 不支持回滚）` : ''}`)
+        throw new Error(`第 ${i + 1} 条修改失败：${errorMessage(this.topo.explain(e))}${done > 0 ? `\n（前 ${done} 条修改已生效，Redis 不支持回滚）` : ''}`)
       }
     }
     return done
   }
 
   /** 删除一个分组下的全部键（“删除”和“清空”对 Redis 是一回事） */
-  async dropOrTruncate(ref: TableRef): Promise<void> {
-    const c = await this.client(ref.database)
-    if (ref.table === REDIS_ALL_KEYS) {
-      await c.call('FLUSHDB')
-      return
-    }
-    const pattern = ref.table === REDIS_NO_PREFIX ? '*' : ref.table
-    let cursor = '0'
-    do {
-      const [next, batch] = (await c.call('SCAN', cursor, 'MATCH', pattern, 'COUNT', '1000')) as [string, string[]]
-      cursor = str(next)
-      const keys = ref.table === REDIS_NO_PREFIX ? batch.filter((k) => redisKeyGroup(str(k)) === REDIS_NO_PREFIX) : batch
-      if (keys.length) await c.call('UNLINK', ...keys)
-    } while (cursor !== '0')
+  dropOrTruncate(ref: TableRef): Promise<void> {
+    return this.guard(async () => {
+      const c = await this.client(ref.database)
+      // Cluster 下对每个主节点执行
+      if (ref.table === REDIS_ALL_KEYS) return this.topo.flushdb(c)
+      const pattern = ref.table === REDIS_NO_PREFIX ? '*' : ref.table
+      await this.topo.unlinkMatching(c, pattern, (k) => ref.table !== REDIS_NO_PREFIX || redisKeyGroup(k) === REDIS_NO_PREFIX)
+    })
   }
 
   /** 抽样一个分组：类型分布、hash 的字段、示例键 */
-  private async sample(c: Redis, table: string, size = 50): Promise<{ total: number; truncated: boolean; types: Map<string, number>; fields: string[]; examples: string[] }> {
+  private async sample(c: RedisClient, table: string, size = 50): Promise<{ total: number; truncated: boolean; types: Map<string, number>; fields: string[]; examples: string[] }> {
     const { keys, truncated } = await this.keysOf(c, table)
     const picked = keys.slice(0, size)
     const types = new Map<string, number>()
     const fields: string[] = []
     if (picked.length) {
-      const res = await c.pipeline(picked.map((k) => ['type', k])).exec()
+      const res = await this.topo.batch(c, picked.map((k) => ['type', k]))
       const hashes: string[] = []
       picked.forEach((k, i) => {
         const t = str(res?.[i]?.[1])
@@ -511,14 +522,18 @@ export class RedisDriver implements Driver {
         if (t === 'hash' && hashes.length < 10) hashes.push(k)
       })
       if (hashes.length) {
-        const hk = await c.pipeline(hashes.map((k) => ['hscan', k, '0', 'COUNT', '60'])).exec()
+        const hk = await this.topo.batch(c, hashes.map((k) => ['hscan', k, '0', 'COUNT', '60']))
         for (const r of hk ?? []) for (const [f] of pairs(((r?.[1] as any)?.[1] ?? []) as unknown[])) if (!fields.includes(f) && fields.length < 80) fields.push(f)
       }
     }
     return { total: keys.length, truncated, types, fields, examples: picked.slice(0, 5) }
   }
 
-  async describeTable(database: string, _schema: string | undefined, table: string): Promise<TableDetail> {
+  describeTable(database: string, _schema: string | undefined, table: string): Promise<TableDetail> {
+    return this.guard(() => this.describeOf(database, table))
+  }
+
+  private async describeOf(database: string, table: string): Promise<TableDetail> {
     const c = await this.client(database)
     const s = await this.sample(c, table)
     const typeText = [...s.types.entries()].map(([t, n]) => `${t} × ${n}`).join('，') || '（没有键）'
@@ -562,12 +577,16 @@ export class RedisDriver implements Driver {
     }
   }
 
-  async schemaSnapshot(database: string): Promise<SchemaSnapshot> {
+  schemaSnapshot(database: string): Promise<SchemaSnapshot> {
+    return this.guard(() => this.snapshotOf(database))
+  }
+
+  private async snapshotOf(database: string): Promise<SchemaSnapshot> {
     const c = await this.client(database)
     const groups = (await this.groups(database)).filter((g) => g.name !== REDIS_ALL_KEYS).slice(0, 60)
     const tables: SchemaSnapshot['tables'] = []
     const hashGroups = groups.filter((g) => g.type === 'hash')
-    const hk = hashGroups.length ? await c.pipeline(hashGroups.map((g) => ['hscan', g.sample, '0', 'COUNT', '60'])).exec() : []
+    const hk = await this.topo.batch(c, hashGroups.map((g) => ['hscan', g.sample, '0', 'COUNT', '60']))
     const fieldsOf = new Map(hashGroups.map((g, i) => [g.name, pairs((((hk?.[i]?.[1] as any)?.[1] ?? []) as unknown[])).map(([f]) => f).slice(0, 60)]))
     for (const g of groups) {
       const fields = fieldsOf.get(g.name)
@@ -587,22 +606,24 @@ export class RedisDriver implements Driver {
     return checkReadonlyRedis(text)
   }
 
-  async runReadonly(database: string, text: string, maxRows: number): Promise<ResultSet> {
-    const [cmd] = splitRedisCommands(text)
-    if (!cmd) throw new Error('命令为空')
-    const c = await this.client(database)
-    let timer: NodeJS.Timeout | undefined
-    try {
-      const reply = await Promise.race([
-        c.call(cmd.args[0], ...cmd.args.slice(1)),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('查询超过 30 秒，已中止')), READONLY_TIMEOUT_MS)
-        })
-      ])
-      return tabulateReply(cmd.args, reply, maxRows)
-    } finally {
-      clearTimeout(timer)
-    }
+  runReadonly(database: string, text: string, maxRows: number): Promise<ResultSet> {
+    return this.guard(async () => {
+      const [cmd] = splitRedisCommands(text)
+      if (!cmd) throw new Error('命令为空')
+      let timer: NodeJS.Timeout | undefined
+      try {
+        // 超时包含建连；Cluster 下按键路由，没有键的命令发到一个主节点，结果注明节点
+        const { reply, label } = await Promise.race([
+          this.client(database).then((c) => this.topo.send(c, cmd.args)),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('查询超过 30 秒，已中止')), READONLY_TIMEOUT_MS)
+          })
+        ])
+        return withNode(tabulateReply(cmd.args, reply, maxRows), label)
+      } finally {
+        clearTimeout(timer)
+      }
+    })
   }
 
   async openSession(database?: string): Promise<Session> {
@@ -616,8 +637,10 @@ export class RedisDriver implements Driver {
 }
 
 class RedisSession implements Session {
-  private client: Redis | undefined
+  private client: RedisClient | undefined
   private cancelled = false
+  /** 正在建立的连接：取消时放弃 */
+  private connecting: AbortController | undefined
 
   constructor(
     private readonly driver: RedisDriver,
@@ -628,11 +651,24 @@ class RedisSession implements Session {
     return redisDbName(this.db)
   }
 
-  private async conn(): Promise<Redis> {
+  private async conn(): Promise<RedisClient> {
     if (this.client && this.client.status === 'ready') return this.client
     this.client?.disconnect()
-    this.client = await this.driver.connectClient(this.db)
-    return this.client
+    this.client = undefined
+    const ac = new AbortController()
+    this.connecting = ac
+    try {
+      const client = await this.driver.connectClient(this.db, ac.signal)
+      // 建连刚好完成时被取消：不再使用这个客户端
+      if (ac.signal.aborted) {
+        client.disconnect()
+        throw new Error('已取消')
+      }
+      this.client = client
+      return client
+    } finally {
+      if (this.connecting === ac) this.connecting = undefined
+    }
   }
 
   async execute(text: string, rowLimit: number): Promise<StatementResult[]> {
@@ -649,20 +685,25 @@ class RedisSession implements Session {
       try {
         if (REDIS_UNSUPPORTED.has(cmd.args[0])) throw new Error(`查询编辑器不支持 ${cmd.args[0]}（会长期占用连接或改变连接状态）`)
         const c = await this.conn()
-        const reply = await c.call(cmd.args[0], ...cmd.args.slice(1))
+        const { reply, label } = await this.driver.topo.send(c, cmd.args)
+        // 断线重连（含 Sentinel 主从切换后）时按这里记下的库重新连接，SELECT 的状态不会丢
         if (cmd.args[0] === 'SELECT') this.db = redisDbIndex(cmd.args[1])
-        results.push({ sql: cmd.text, kind: 'rows', resultSet: tabulateReply(cmd.args, reply, rowLimit), durationMs: performance.now() - started })
+        results.push({ sql: cmd.text, kind: 'rows', resultSet: withNode(tabulateReply(cmd.args, reply, rowLimit), label), durationMs: performance.now() - started })
       } catch (e) {
-        results.push({ sql: cmd.text, kind: 'error', error: this.cancelled ? '已取消' : errorMessage(e), durationMs: performance.now() - started })
+        // Sentinel 主从切换后旧主变成从节点：断开旧连接，下次执行时重新问哨兵
+        if (/^READONLY\b/.test(errorMessage(e)) && this.driver.topo.mode === 'sentinel') await this.close()
+        const error = this.cancelled ? '已取消' : errorMessage(this.driver.topo.explain(e))
+        results.push({ sql: cmd.text, kind: 'error', error, durationMs: performance.now() - started })
         break
       }
     }
     return results
   }
 
-  /** Redis 没有取消单条命令的办法：断开这条连接，下次执行时重连 */
+  /** Redis 没有取消单条命令的办法：断开这条连接，下次执行时重连；正在建连时放弃这次建连 */
   async cancel(): Promise<void> {
     this.cancelled = true
+    this.connecting?.abort()
     this.client?.disconnect()
     this.client = undefined
   }
@@ -670,11 +711,13 @@ class RedisSession implements Session {
   async useDatabase(db: string): Promise<void> {
     const index = redisDbIndex(db)
     if (index === this.db) return
+    this.driver.topo.assertDb(index)
     this.db = index
     if (this.client && this.client.status === 'ready') await this.client.select(index)
   }
 
   async close(): Promise<void> {
+    this.connecting?.abort()
     this.client?.disconnect()
     this.client = undefined
   }

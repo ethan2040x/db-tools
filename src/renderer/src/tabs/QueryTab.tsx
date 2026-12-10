@@ -25,7 +25,7 @@ import {
   ListTree
 } from 'lucide-react'
 import type { DbType, SchemaSnapshot, SqlDialect, StatementResult } from '@shared/types'
-import { DB_TYPE_LABEL, isSingleDatabase, sqlDialect } from '@shared/types'
+import { DB_TYPE_LABEL, isSingleDatabase, redisModeOf, sqlDialect } from '@shared/types'
 import { findDangerousStatements, firstKeyword, statementAt } from '@shared/sql'
 import { esRequestAt, findDangerousEs, formatEsConsole, splitEsRequests } from '@shared/es'
 import { findDangerousRedis, formatRedis, redisChangesKeyspace, redisCommandAt } from '@shared/redis'
@@ -188,7 +188,7 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
       const c = useApp.getState().connections.find((x) => x.id === t.connectionId)
       // 只读连接：写语句由主进程整体拒绝，这里不再弹确认框
       if (!c?.readonly) {
-        const warnings = isEs ? findDangerousEs(text) : isRedis ? findDangerousRedis(text) : findDangerousStatements(text, dialect)
+        const warnings = isEs ? findDangerousEs(text) : isRedis ? findDangerousRedis(text, { cluster: !!c && redisModeOf(c) === 'cluster' }) : findDangerousStatements(text, dialect)
         const isProd = c?.env === 'prod'
         // 生产连接：凡是会修改数据的语句（非只读）都要确认一次
         if (isProd) {

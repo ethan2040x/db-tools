@@ -17,7 +17,7 @@ import type {
 } from '@shared/types'
 import { findWriteStatements, shortStatement } from '@shared/readonly'
 import { buildExplainSql, EXPLAIN_MAX_ROWS, explainSupport, prepareExplainTarget, sqlitePlanRaw, supportsAnalyze } from '@shared/explain'
-import { sqlDialect, usesSshTunnel } from '@shared/types'
+import { sqlDialect, sshUnsupportedReason, usesSshTunnel } from '@shared/types'
 import type { AppStore, HostKeyStore } from '../store'
 import { buildSelect, type Driver, type Session } from './driver'
 import { MysqlDriver } from './mysql'
@@ -78,6 +78,9 @@ export class ConnectionManager {
 
   async test(input: ConnectionInput): Promise<string> {
     const cfg = this.store.resolveInput(input)
+    // Redis Cluster / Sentinel 不能走 SSH 隧道：主进程这里也拒绝，不只靠界面
+    const unsupported = sshUnsupportedReason(cfg)
+    if (unsupported) throw new Error(unsupported)
     // 需要隧道时临时开一条，测完关闭
     const tunnel = usesSshTunnel(cfg) ? await this.openTunnel(cfg) : undefined
     try {
@@ -104,6 +107,8 @@ export class ConnectionManager {
     const inflight = this.pending.get(connectionId)
     if (inflight) return inflight.promise
     const cfg = this.store.getConnectionConfig(connectionId)
+    const unsupported = sshUnsupportedReason(cfg)
+    if (unsupported) throw new Error(unsupported)
     if (!usesSshTunnel(cfg)) return this.driver(connectionId)
     const entry: PendingOpen = { promise: undefined as unknown as Promise<Driver>, cancelled: false }
     entry.promise = (async () => {
@@ -136,6 +141,8 @@ export class ConnectionManager {
     let d = this.drivers.get(connectionId)
     if (!d) {
       const cfg = this.store.getConnectionConfig(connectionId)
+      const unsupported = sshUnsupportedReason(cfg)
+      if (unsupported) throw new Error(unsupported)
       if (usesSshTunnel(cfg)) {
         throw new Error(`连接「${cfg.name}」经 SSH 隧道访问，隧道还没有建立（内部错误：应先 await ready()）`)
       }

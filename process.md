@@ -4,7 +4,9 @@
 
 ### 进行中
 
-- **E02-10 Redis Cluster / Sentinel** · 状态：进行中 · 档位：完整流程（任务卡指定；需启动测试容器做集成验证）· 实现升档：否 · 启动基线：`M package.json`（存量 icon 脚本一行）、`?? .serena/`、`?? build/`、`?? scripts/make-icon.mjs`（均不纳入）· 启动：2026-12-10
+- **E02-11 结构对比与同步** · 状态：进行中 · 档位：轻量流程 · 实现升档：否 · 启动基线：`M package.json`（存量 icon 脚本一行）、`?? .serena/`、`?? build/`、`?? scripts/make-icon.mjs`（均不纳入）· 启动：2026-12-10
+
+- **E02-10 Redis Cluster / Sentinel** · 状态：有遗留（DONE_WITH_CONCERNS）· 档位：完整流程 · 两轮实现 · 改动：`src/main/db/redis-topology.ts` 适配层（单机 / Cluster / Sentinel）、合并游标的跨节点 SCAN、地址映射、哨兵密码加密保存、连接对话框的部署模式、docker-compose 两个测试 profile · 验证：typecheck / vitest 429 通过 1 既有跳过 / build / `e2e/smoke-redis-cluster.mjs` 与 `smoke-redis.mjs` 全过 · 评审：复审 APPROVE · 遗留见日志 · 已提交：见 git log `feat(E02-10)` · 日志：`docs/development/log/E02-10-redis-cluster.md` · 下一张：E02-11
 
 - **E02-09 AI 生成测试数据** · 状态：已完成 · 档位：轻量流程 · 一轮实现 · 改动：右键表生成测试数据（`ai:inline` 新分支、外键键值与样例经只读路径取、本地校验、对话框）；并处理了 E02-08 的评审遗留 · 验证：typecheck / vitest 398 通过 1 既有跳过 / build / `e2e/smoke-testdata.mjs` 全过 · 评审：APPROVE，LOW 并入 E02-12 · 已提交：见 git log `feat(E02-09)` · 日志：`docs/development/log/E02-09-test-data.md` · 下一张：E02-10
 

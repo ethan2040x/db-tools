@@ -19,6 +19,7 @@ import type {
   TableAnnotation,
   ThemeSetting
 } from '@shared/types'
+import { redisModeOf } from '@shared/types'
 import { normalizeAnnotation } from '@shared/annotations'
 import { checkSnippetBinding, checkSnippetName, checkSnippetSql, checkSnippetTags, normalizeStoredSnippet } from '@shared/snippets'
 
@@ -33,11 +34,13 @@ interface StoredSsh extends SshConfig {
   passphraseEnc?: string
 }
 
-interface StoredConnection extends Omit<ConnectionInput, 'password' | 'ssh'> {
+interface StoredConnection extends Omit<ConnectionInput, 'password' | 'ssh' | 'sentinelPassword'> {
   id: string
   passwordEnc?: string
   /** SSH 隧道；密码和私钥口令是两个独立的密文字段 */
   ssh?: StoredSsh
+  /** Redis Sentinel 的哨兵密码（密文） */
+  sentinelPasswordEnc?: string
 }
 
 /** 已确认的 SSH 主机指纹（known_hosts.json），键为 `host:port` */
@@ -214,8 +217,9 @@ export class AppStore implements HostKeyStore {
   }
 
   private toInfo(c: StoredConnection): ConnectionInfo {
-    const { passwordEnc, ssh, ...rest } = c
+    const { passwordEnc, ssh, sentinelPasswordEnc, ...rest } = c
     const info: ConnectionInfo = { ...rest, hasPassword: !!passwordEnc }
+    if (sentinelPasswordEnc) info.hasSentinelPassword = true
     if (ssh) {
       const { passwordEnc: sshPasswordEnc, passphraseEnc, ...sshRest } = ssh
       info.ssh = { ...sshRest, hasPassword: !!sshPasswordEnc, hasPassphrase: !!passphraseEnc }
@@ -233,8 +237,9 @@ export class AppStore implements HostKeyStore {
   getConnectionConfig(id: string): ConnectionInput & { id: string } {
     const c = this.connections.find((x) => x.id === id)
     if (!c) throw new Error('连接不存在或已被删除')
-    const { passwordEnc, ssh, ...rest } = c
+    const { passwordEnc, ssh, sentinelPasswordEnc, ...rest } = c
     const cfg: ConnectionInput & { id: string } = { ...rest, password: passwordEnc ? this.codec.decrypt(passwordEnc) : undefined }
+    if (sentinelPasswordEnc) cfg.sentinelPassword = this.codec.decrypt(sentinelPasswordEnc)
     if (ssh) {
       const { passwordEnc: sshPasswordEnc, passphraseEnc, ...sshRest } = ssh
       cfg.ssh = {
@@ -254,7 +259,35 @@ export class AppStore implements HostKeyStore {
     if (password === undefined && existing?.passwordEnc) password = this.codec.decrypt(existing.passwordEnc)
     const resolved: ConnectionInput & { id: string } = { ...input, id, password }
     if (input.ssh) resolved.ssh = this.resolveSsh(input.ssh, existing?.ssh)
+    this.resolveRedis(resolved, existing)
     return resolved
+  }
+
+  /**
+   * Redis 部署模式相关字段：只保留当前模式用得到的字段（换了模式后旧的哨兵密码不再留在本机），
+   * 列表去掉空行；哨兵密码同样是 undefined 表示不修改。非 Redis 连接不带这些字段。
+   */
+  private resolveRedis(resolved: ConnectionInput & { id: string }, existing: StoredConnection | undefined): void {
+    const mode = redisModeOf(resolved)
+    // 界面传回的 hasSentinelPassword 等多余字段不进存储
+    delete (resolved as { hasSentinelPassword?: unknown }).hasSentinelPassword
+    const list = (v: string[] | undefined) => {
+      const out = (Array.isArray(v) ? v : []).map((x) => String(x).trim()).filter(Boolean)
+      return out.length ? out : undefined
+    }
+    if (resolved.type !== 'redis') {
+      for (const k of ['redisMode', 'nodes', 'sentinels', 'masterName', 'sentinelPassword', 'natMap'] as const) delete resolved[k]
+      return
+    }
+    if (resolved.redisMode === undefined && mode === 'standalone') delete resolved.redisMode
+    else resolved.redisMode = mode
+    resolved.nodes = mode === 'cluster' ? list(resolved.nodes) : undefined
+    resolved.sentinels = mode === 'sentinel' ? list(resolved.sentinels) : undefined
+    resolved.masterName = mode === 'sentinel' ? resolved.masterName?.trim() || undefined : undefined
+    resolved.natMap = mode === 'standalone' ? undefined : list(resolved.natMap)
+    if (mode !== 'sentinel') resolved.sentinelPassword = undefined
+    else if (resolved.sentinelPassword === undefined && existing?.sentinelPasswordEnc) resolved.sentinelPassword = this.codec.decrypt(existing.sentinelPasswordEnc)
+    for (const k of ['redisMode', 'nodes', 'sentinels', 'masterName', 'sentinelPassword', 'natMap'] as const) if (resolved[k] === undefined) delete resolved[k]
   }
 
   private resolveSsh(input: SshInput, existing: StoredSsh | undefined): SshInput {
@@ -282,11 +315,12 @@ export class AppStore implements HostKeyStore {
 
   saveConnection(input: ConnectionInput): ConnectionInfo {
     const resolved = this.resolveInput(input)
-    const { password, ssh, ...rest } = resolved
+    const { password, ssh, sentinelPassword, ...rest } = resolved
     const stored: StoredConnection = {
       ...rest,
       passwordEnc: password ? this.codec.encrypt(password) : undefined
     }
+    if (sentinelPassword) stored.sentinelPasswordEnc = this.codec.encrypt(sentinelPassword)
     if (ssh) {
       const { password: sshPassword, passphrase, ...sshRest } = ssh
       stored.ssh = {

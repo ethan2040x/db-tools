@@ -11,6 +11,12 @@ AI 驱动的 macOS 数据库管理工具。支持 MySQL、PostgreSQL、SQLite、
   - 隧道只监听 `127.0.0.1` 的随机端口；一条已保存的连接对应一条隧道，连接池和查询会话共用。和 `ssh -L` 一样，隧道存续期间本机的其他进程也能连上这个端口：内网里没有设密码的 Redis / Elasticsearch 要留意。跳板机断开后自动清掉该连接的驱动和会话，下次使用时重连。“测试连接”会临时开一条隧道，测完关闭。
   - 主机指纹：首次连接时记下跳板机指纹（应用数据目录的 `known_hosts.json`），“测试连接”认证通过后也会记下；之后指纹变化会拒绝连接，且在发送密码之前就拒绝。在连接对话框里点“信任新指纹”并确认后才会替换。
   - SSH 密码和私钥口令是两个独立的密文字段，同样经钥匙串加密，界面只拿到“是否已保存”；编辑时留空表示不修改，切换认证方式后不再用到的密码 / 口令会被清掉。
+- Redis Cluster / Sentinel：Redis 连接的「部署模式」可选 单机 / 主从、Cluster、Sentinel，旧连接视为单机、行为不变。
+  - Cluster：填一个或多个种子节点（`主机:端口`，每行一个），其余节点从集群自动发现。只有 db0（`SELECT` 非 0 的库会报错）。键分组、计数、浏览、清空分组等遍历操作对每个主节点分别扫描再合并（按节点依次扫完，不漏不重；扫描上限 2 万个键按总数计）；键数量是各主节点之和。查询编辑器和 AI 的命令按键路由到对应节点；没有键的命令（`INFO`、`DBSIZE`、`CLUSTER INFO` 等）发到第一个主节点，结果的第一列列名注明节点；`SCAN` 用「节点序号-游标」形式的合并游标，从 0 开始依次扫完所有主节点。多键命令、事务、Lua 交给 ioredis 按槽位发送，键不在同一个槽时给出中文提示（建议用哈希标签，如 `{order}:1`）；查询编辑器里不能逐行执行 `MULTI` / `EXEC`，也不执行 `FLUSHDB` / `FLUSHALL`（只会清空一个节点；请用对象树的「清空」），其他没有键的写命令只作用于第一个主节点，确认框和结果里都会注明；表格里把键重命名到不同的槽同样会报错。有主节点不可达时，遍历和清空直接报错（列出节点和槽位），不返回部分结果、不做部分清空；建连有总超时，查询页在建连中也能取消。
+  - Sentinel：填哨兵地址（端口默认 26379）、主节点名称和可选的哨兵密码（加密保存，界面只拿到“是否已保存”，编辑时留空表示不修改）。连上主节点后与单机一致；哨兵宣布主从切换后断开旧连接，下次使用时重新问哨兵，查询页里 `SELECT` 过的库会自动恢复，切换瞬间正在执行的命令会报错并说明原因。
+  - 地址映射：服务端返回的节点地址本机连不上时（云上或容器里常见），每行写一条 `内网地址:端口=可达地址:端口`（对应 ioredis 的 `natMap`）；不填就直接用服务端返回的地址。节点连不上时报错会提示检查地址映射。
+  - 这两种模式不支持 SSH 隧道（节点地址由服务端返回，隧道无法逐一改写）：连接对话框里禁用并说明，主进程同样拒绝这种组合。
+  - 只读检查、AI 只读查询、只读连接在三种模式下规则一致；只读白名单新增 `CLUSTER INFO / NODES / SLOTS / SHARDS / MYID / KEYSLOT / COUNTKEYSINSLOT`。
   - 报错会说明是哪一段失败：SSH 连不上跳板机 / SSH 认证失败 / 跳板机到数据库不通。只有在最近几秒内有转发被跳板机拒绝、且驱动报的是连接类错误时，才会报“跳板机到数据库不通”（附原始错误）；SQL 错误原样显示。只读连接的两层保护在隧道连接上同样生效。
 - 对象树：连接 → 库 →（PostgreSQL 的 schema）→ 表 / 视图，可按表名筛选。右键菜单提供打开、查看结构、新建查询、导入数据、AI 生成测试数据、清空表和删除表。
 - 表数据：分页、点击表头排序、WHERE 筛选、按单元格值筛选。可以直接编辑单元格、新增行、删除行，所有修改在一个事务里提交；任何一条语句影响的行数不是 1，就整体回滚。没有主键的表和视图只读（SQLite 的普通表可通过 rowid 编辑）。
@@ -61,7 +67,7 @@ AI 驱动的 macOS 数据库管理工具。支持 MySQL、PostgreSQL、SQLite、
 | MySQL / PostgreSQL / SQLite | 原生协议 | 库 →（schema）→ 表 / 视图 | 支持，事务提交 | SQL |
 | Doris / SelectDB | MySQL 协议（FE 的 query_port，默认 9030） | 库 → 表 / 视图 | 只读（没有多语句事务）；可在编辑器里写 INSERT / UPDATE / DELETE | SQL（MySQL 语法） |
 | Elasticsearch | REST API，用户名密码或 API Key，支持 HTTPS | 索引 / 别名与数据流 | 支持（按 `_id` 更新、删除、新增文档；逐条提交，不支持回滚） | Kibana 控制台格式 + ES SQL |
-| Redis | 单机 / 主从，密码或 ACL 用户，支持 TLS；暂不支持 Cluster、Sentinel | 库 db0–dbN；键按第一个冒号前的前缀分组（`user:*`），每组当作一张表 | 支持（改 key / ttl / value，新增、删除键；元素超过 100 个的集合不能整体改写；逐条提交，不支持回滚） | Redis 命令，一行一条 |
+| Redis | 单机 / 主从、Cluster、Sentinel，密码或 ACL 用户，支持 TLS | 库 db0–dbN（Cluster 只有 db0）；键按第一个冒号前的前缀分组（`user:*`），每组当作一张表 | 支持（改 key / ttl / value，新增、删除键；元素超过 100 个的集合不能整体改写；逐条提交，不支持回滚） | Redis 命令，一行一条 |
 
 - **Doris / SelectDB**：表结构页可以看到数据模型（UNIQUE / DUPLICATE / AGGREGATE KEY）、分桶和倒排索引；Unique Key 列视为主键。AI 会收到 Doris 建表要点（数据模型、分桶、无外键等）。数据导入只能「跳过出错的行」（按批提交，严格导入模式），**这条路径未在 Doris / SelectDB 上实际验证**。
 - **Elasticsearch**：
@@ -179,6 +185,7 @@ npm run typecheck
 - 驱动集成测试使用 `docker compose` 启动的示例库（已在 MySQL 8.4、PostgreSQL 17、Doris 4.1.5、Elasticsearch 9.5.7 上验证）；哪个库没启动就跳过哪组用例。
 - `node e2e/smoke-extra.mjs` 测 Doris 和 Elasticsearch 的界面流程，会按当前在线的服务选择测试内容。
 - `node e2e/smoke-redis.mjs` 测 Redis 的界面流程（需要 `docker compose up -d redis`，只使用并会清空 db15）；`tests/redis.test.ts` 的集成用例同样只用 db15。
+- Redis Cluster / Sentinel：`tests/redis-cluster.test.ts` 的纯逻辑用例（地址与映射解析、合并游标、错误翻译、配置保存、SSH 组合被拒）总是运行；集成用例需要 `docker-compose.yml` 里的两个 profile，端口不通时跳过。启动（务必写出服务名，否则会把其他示例库一起拉起来）：`docker compose --profile redis-cluster up -d redis-cluster-1 redis-cluster-2 redis-cluster-3 redis-cluster-init` 和 `docker compose --profile redis-sentinel up -d redis-sentinel-master redis-sentinel-replica redis-sentinel`；用完删除：`docker compose --profile redis-cluster --profile redis-sentinel rm -s -f -v redis-cluster-1 redis-cluster-2 redis-cluster-3 redis-cluster-init redis-sentinel-master redis-sentinel-replica redis-sentinel`（不要用 `docker compose down`）。端口：Cluster 17001–17003（总线 27001–27003），Sentinel 主 17011、从 17012、哨兵 17021，都只绑定 127.0.0.1。集成用例只造 `e2e10:` 开头的键并在结束后删除；其中会触发一次 `SENTINEL FAILOVER`。`node e2e/smoke-redis-cluster.mjs` 测连接对话框（不依赖 docker）：模式切换、SSH 隧道禁用、连不上节点时的地址映射提示、哨兵密码加密与编辑时不修改。
 - `node e2e/smoke-safety.mjs` 测生产连接保护（不依赖 docker）：生产 + 只读 SQLite 连接的徽标与色条、`DELETE` 被拒、表数据不可编辑，以及非只读生产连接上的写语句确认。
 - `node e2e/smoke-annotations.mjs` 测业务备注（不依赖 docker）：表结构页写表说明和列备注、AI 生成备注草稿后逐条采用 / 修改 / 忽略、重启后备注仍在、向 AI 提问时请求体里的结构带上备注。`tests/annotations.test.ts` 覆盖备注的增删改与按连接清理、带备注的结构文本与降级、备注变化后重发结构、`describe_table`（含对外 MCP）带备注、草稿生成与解析。
 - `node e2e/smoke-ssh.mjs` 测 SSH 隧道（不依赖 docker 和外部 SSH 服务）：脚本里起本地跳板机（ssh2 的 `Server`）和模拟的 Elasticsearch，新建经隧道的连接并测试成功、侧边栏列出索引、跳板机换密钥后“信任新指纹”，以及 SQLite 不显示 SSH 分组。`tests/ssh.test.ts` 同样用本地跳板机覆盖密码 / 密钥认证、认证失败、目标不可达、指纹变化、断开重连；docker 示例库在线时还会经隧道连 MySQL / PostgreSQL。
@@ -197,6 +204,7 @@ npm run typecheck
 ## 已知限制（MVP）
 
 - SSH 隧道只支持一级跳板机，不读取 `~/.ssh/config` 和系统的 `known_hosts`；经隧道时 TLS 的 SNI（以及 Elasticsearch 的 Host 头）是 `127.0.0.1`，依赖 SNI / 域名路由的托管服务可能连不上：不只是 Elastic Cloud，也包括部分云上的 PostgreSQL / Redis 代理。
+- Redis Cluster / Sentinel 不支持 SSH 隧道；Sentinel 只支持哨兵密码（不支持哨兵的 ACL 用户名），开启 TLS 时只对数据节点生效，哨兵本身按明文连接；Cluster 下表格里不能把键重命名到不同的槽。
 - 不支持可视化建表/改表（可以让 AI 生成 DDL）、ER 图。数据导入不支持 Excel 和 UTF-16 文件；JSON 数字只保留原文、不做进一步换算（例如不会按目标列的精度四舍五入，交给数据库处理）。
 - Doris / SelectDB 只浏览 internal catalog；外部 catalog（Hive、Iceberg 等）可以在查询编辑器里用 `SWITCH catalog` 或 `catalog.db.table` 访问。
 - Elasticsearch 表数据分页受 `index.max_result_window`（默认 10000）限制。
