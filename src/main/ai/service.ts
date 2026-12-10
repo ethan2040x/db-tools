@@ -189,6 +189,15 @@ export class AiService {
     this.deps.history?.remove(conversationId)
   }
 
+  /** 清空全部对话：先停止进行中的回答、释放资源，再删掉全部本机记录 */
+  forgetAll(): void {
+    for (const [id, conv] of [...this.conversations]) {
+      conv.deleted = true
+      this.reset(id)
+    }
+    this.deps.history?.clear()
+  }
+
   reset(conversationId: string): void {
     const conv = this.conversations.get(conversationId)
     if (conv) {

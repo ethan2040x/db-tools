@@ -8,10 +8,13 @@ import {
   ChevronRight,
   Copy,
   Database,
+  FileDown,
   History,
   Loader2,
+  Pencil,
   Play,
   Plus,
+  Search,
   Sparkles,
   Square,
   Table2,
@@ -21,8 +24,9 @@ import {
   XCircle,
   ListTree
 } from 'lucide-react'
-import { DB_TYPE_LABEL, effectiveDbType, isSingleDatabase } from '@shared/types'
-import { useChat, type ChatMessage, type ChatPart } from '../chat'
+import { DB_TYPE_LABEL, effectiveDbType, isSingleDatabase, type ConversationMeta, type ConversationSearchHit } from '@shared/types'
+import { conversationToMarkdown, markdownFileName, type ExportConversation } from '@shared/chatExport'
+import { autoTitle, useChat, type ChatMessage, type ChatPart } from '../chat'
 import { activeQueryTabId, getAiContext, useApp } from '../store'
 import { api } from '../lib/api'
 import { commands, errMsg, highlightSql, toast } from '../lib/util'
@@ -286,6 +290,27 @@ function formatWhen(ts: number): string {
   return d.getFullYear() === now.getFullYear() ? date : `${d.getFullYear()}年${date}`
 }
 
+/** 搜索词最长字符数，与主进程一致 */
+const MAX_QUERY = 200
+
+/** 把文字里与搜索词相同的部分（不区分大小写）包成 <mark>；只拼文本节点，不插入 HTML */
+function Highlight({ text, query }: { text: string; query: string }) {
+  const q = query.trim().slice(0, MAX_QUERY)
+  if (!q) return <>{text}</>
+  const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const parts = text.split(new RegExp(`(${escaped})`, 'gi'))
+  return <>{parts.map((p, i) => (i % 2 === 1 ? <mark key={i}>{p}</mark> : p))}</>
+}
+
+async function exportMarkdown(c: ExportConversation): Promise<void> {
+  const path = await api.ui.saveFile({
+    defaultName: markdownFileName(c.title),
+    content: conversationToMarkdown(c),
+    filters: [{ name: 'Markdown', extensions: ['md'] }]
+  })
+  if (path) toast(`已导出：${path}`, 'success')
+}
+
 export function AiPanel() {
   const messages = useChat((s) => s.messages)
   const busy = useChat((s) => s.busy)
@@ -296,7 +321,13 @@ export function AiPanel() {
   const conversationId = useChat((s) => s.conversationId)
   const openConversation = useChat((s) => s.open)
   const removeConversation = useChat((s) => s.remove)
+  const renameConversation = useChat((s) => s.rename)
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [hits, setHits] = useState<ConversationSearchHit[] | null>(null)
+  const [editing, setEditing] = useState<{ id: string; title: string } | null>(null)
+  const skipBlur = useRef(false)
+  const searchSeq = useRef(0)
   const toggleAi = useApp((s) => s.toggleAi)
   const settings = useApp((s) => s.settings)
   const setSettingsOpen = useApp((s) => s.setSettingsOpen)
@@ -337,6 +368,54 @@ export function AiPanel() {
 
   const lastMsg = messages[messages.length - 1]
 
+  // 全文搜索在主进程做；历史列表变化（重命名、删除、新回答）后重新搜索
+  useEffect(() => {
+    const q = query.trim()
+    const seq = ++searchSeq.current
+    if (!historyOpen || !q) {
+      setHits(null)
+      return
+    }
+    const timer = setTimeout(() => {
+      api.ai
+        .searchConversations(q)
+        .then((r) => seq === searchSeq.current && setHits(r))
+        .catch((e) => toast(errMsg(e), 'error'))
+    }, 150)
+    return () => clearTimeout(timer)
+  }, [query, historyOpen, history])
+
+  const toggleHistory = () => {
+    if (!historyOpen) {
+      setQuery('')
+      setEditing(null)
+    }
+    setHistoryOpen(!historyOpen)
+  }
+
+  const exportCurrent = () => {
+    const meta = history.find((h) => h.id === conversationId)
+    exportMarkdown({ title: meta?.title ?? autoTitle(messages), createdAt: meta?.createdAt, updatedAt: meta?.updatedAt, messages }).catch((e) =>
+      toast(errMsg(e), 'error')
+    )
+  }
+
+  const exportConversation = async (id: string) => {
+    const record = await api.ai.loadConversation(id)
+    if (!record) {
+      toast('这段对话记录读取不到，可能已被删除', 'error')
+      return
+    }
+    await exportMarkdown(record)
+  }
+
+  const commitRename = async (id: string, title: string) => {
+    setEditing(null)
+    const old = history.find((h) => h.id === id)?.title
+    if (!title.trim() || title.trim() === old) return
+    await renameConversation(id, title).catch((e) => toast(errMsg(e), 'error'))
+  }
+
   const pickConversation = (id: string) => {
     setHistoryOpen(false)
     stick.current = true
@@ -361,10 +440,13 @@ export function AiPanel() {
         <button
           className={`icon-btn${historyOpen ? ' active' : ''}`}
           title="历史对话（保存在本机）"
-          onClick={() => setHistoryOpen(!historyOpen)}
+          onClick={toggleHistory}
           disabled={history.length === 0}
         >
           <History size={15} />
+        </button>
+        <button className="icon-btn" title="导出当前对话为 Markdown" onClick={exportCurrent} disabled={messages.length === 0}>
+          <FileDown size={15} />
         </button>
         <button className="icon-btn" title="新对话" onClick={reset} disabled={messages.length === 0}>
           <Plus size={15} />
@@ -378,10 +460,77 @@ export function AiPanel() {
           <div className="ai-history-backdrop" onClick={() => setHistoryOpen(false)} />
           <div className="ai-history">
             <div className="ai-history-head">历史对话 · 仅保存在本机</div>
-            {history.map((h) => (
-              <div key={h.id} className={`ai-history-item${h.id === conversationId ? ' current' : ''}`} onClick={() => pickConversation(h.id)}>
-                <span className="title">{h.title}</span>
+            <div className="ai-history-search">
+              <Search size={13} />
+              <input
+                className="input"
+                autoFocus
+                placeholder="搜索标题、提问、回答或 SQL"
+                maxLength={MAX_QUERY}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+            {(hits ?? history).map((h: ConversationMeta & Partial<ConversationSearchHit>) => (
+              <div key={h.id} className={`ai-history-item${h.id === conversationId ? ' current' : ''}`} onClick={() => editing?.id !== h.id && pickConversation(h.id)}>
+                <div className="ai-history-main">
+                  {editing?.id === h.id ? (
+                    <input
+                      className="input"
+                      autoFocus
+                      maxLength={120}
+                      value={editing.title}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) => setEditing({ id: h.id, title: e.target.value })}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                          e.preventDefault()
+                          skipBlur.current = true
+                          void commitRename(h.id, editing.title)
+                        } else if (e.key === 'Escape') {
+                          e.stopPropagation()
+                          skipBlur.current = true
+                          setEditing(null)
+                        }
+                      }}
+                      onBlur={() => {
+                        if (skipBlur.current) skipBlur.current = false
+                        else void commitRename(h.id, editing.title)
+                      }}
+                    />
+                  ) : (
+                    <span className="title">
+                      <Highlight text={h.title} query={hits ? query : ''} />
+                    </span>
+                  )}
+                  {hits && h.snippet && (
+                    <span className="snippet">
+                      <Highlight text={h.snippet} query={query} />
+                    </span>
+                  )}
+                </div>
                 <span className="time">{formatWhen(h.updatedAt)}</span>
+                <button
+                  className="icon-btn"
+                  title="重命名"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    skipBlur.current = false
+                    setEditing({ id: h.id, title: h.title })
+                  }}
+                >
+                  <Pencil size={13} />
+                </button>
+                <button
+                  className="icon-btn"
+                  title="导出为 Markdown"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    exportConversation(h.id).catch((err) => toast(errMsg(err), 'error'))
+                  }}
+                >
+                  <FileDown size={13} />
+                </button>
                 <button
                   className="icon-btn"
                   title="删除这段记录"
@@ -394,6 +543,7 @@ export function AiPanel() {
                 </button>
               </div>
             ))}
+            {hits && hits.length === 0 && <div className="ai-history-empty">没有找到包含「{query.trim()}」的对话</div>}
             {history.length === 0 && <div className="ai-history-empty">还没有对话记录</div>}
           </div>
         </>

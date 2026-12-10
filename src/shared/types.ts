@@ -523,6 +523,8 @@ export interface ConversationMeta {
   createdAt: number
   updatedAt: number
   messageCount: number
+  /** 标题已由用户手动修改：之后保存时不再用第一条提问覆盖。旧记录没有这个字段 */
+  titleEdited?: boolean
 }
 
 /** 一段完整的对话记录（界面展示用的内容） */
@@ -534,6 +536,14 @@ export interface ConversationSaveInput {
   id: string
   title: string
   messages: ChatMessage[]
+}
+
+/** 对话记录全文搜索的一条结果 */
+export interface ConversationSearchHit extends ConversationMeta {
+  /** 第一处命中的位置：标题、用户提问、助手的文字回答、工具调用里的 SQL */
+  matchedIn: 'title' | 'question' | 'answer' | 'sql'
+  /** 命中处前后的一小段原文（只命中标题时没有） */
+  snippet?: string
 }
 
 export type AiInlineEvent =

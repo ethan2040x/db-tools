@@ -907,6 +907,38 @@ button {
 .ai-history-item .icon-btn {
   visibility: hidden;
 }
+.ai-history-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px 6px;
+  color: var(--fg-faint);
+}
+.ai-history-search .input {
+  flex: 1;
+}
+.ai-history-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ai-history-main .input {
+  height: 24px;
+}
+.ai-history-item .snippet {
+  font-size: 11.5px;
+  color: var(--fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-history-item mark {
+  background: var(--ai-soft);
+  color: var(--ai);
+  border-radius: 2px;
+}
 .ai-history-item:hover .icon-btn {
   visibility: visible;
 }

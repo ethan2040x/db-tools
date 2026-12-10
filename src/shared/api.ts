@@ -9,6 +9,7 @@ import type {
   ConversationMeta,
   ConversationRecord,
   ConversationSaveInput,
+  ConversationSearchHit,
   DatabaseAnnotations,
   DbObject,
   ExecuteRequest,
@@ -92,6 +93,12 @@ export interface DbToolsApi {
     loadConversation(conversationId: string): Promise<ConversationRecord | null>
     saveConversation(input: ConversationSaveInput): Promise<ConversationMeta[]>
     deleteConversation(conversationId: string): Promise<ConversationMeta[]>
+    /** 按标题和消息全文搜索（不区分大小写），最多返回 50 条 */
+    searchConversations(query: string): Promise<ConversationSearchHit[]>
+    /** 手动修改标题，之后不再被自动标题覆盖 */
+    renameConversation(conversationId: string, title: string): Promise<ConversationMeta[]>
+    /** 停止所有进行中的对话并删除全部本机记录 */
+    clearConversations(): Promise<ConversationMeta[]>
     approve(toolUseId: string, approved: boolean): Promise<void>
     inline(req: AiInlineRequest): Promise<void>
     cancelInline(requestId: string): Promise<void>

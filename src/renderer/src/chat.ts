@@ -16,6 +16,10 @@ interface ChatState {
   init(): Promise<void>
   open(id: string): Promise<void>
   remove(id: string): Promise<void>
+  /** 手动修改标题；之后不再被第一条提问自动覆盖 */
+  rename(id: string, title: string): Promise<void>
+  /** 停止进行中的回答、删除全部本机记录，回到一个新的空对话 */
+  clearAll(): Promise<void>
   send(text: string, context?: AiContext): Promise<void>
   stop(): void
   reset(): void
@@ -39,12 +43,18 @@ function appendDelta(m: ChatMessage, type: 'text' | 'thinking', text: string): C
   return { ...m, parts }
 }
 
+/** 自动标题：第一条提问 */
+export function autoTitle(messages: ChatMessage[]): string {
+  const first = messages.find((m) => m.role === 'user')?.text ?? ''
+  return first.replace(/\s+/g, ' ').trim().slice(0, 60) || '新对话'
+}
+
 /** 把当前对话写入本机记录（主进程落盘），并刷新历史列表 */
 function persist(): void {
   const s = useChat.getState()
   if (s.messages.length === 0) return
-  const first = s.messages.find((m) => m.role === 'user')?.text ?? ''
-  const title = first.replace(/\s+/g, ' ').trim().slice(0, 60) || '新对话'
+  // 手动改过的标题由主进程保留，这里照常传自动标题
+  const title = autoTitle(s.messages)
   api.ai
     .saveConversation({ id: s.conversationId, title, messages: s.messages })
     .then((history) => useChat.setState({ history }))
@@ -83,6 +93,16 @@ export const useChat = create<ChatState>()((set, get) => ({
   async remove(id) {
     if (id === get().conversationId) set({ conversationId: uid(), messages: [], busy: false })
     set({ history: await api.ai.deleteConversation(id) })
+  },
+
+  async rename(id, title) {
+    set({ history: await api.ai.renameConversation(id, title) })
+  },
+
+  async clearAll() {
+    // 先切到新的空对话：旧对话停止时发来的事件会因为对话标识不同而被忽略，也就不会再写回记录
+    set({ conversationId: uid(), messages: [], busy: false, history: [] })
+    set({ history: await api.ai.clearConversations() })
   },
 
   async send(text, context) {

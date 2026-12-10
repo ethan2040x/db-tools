@@ -82,4 +82,99 @@ describe('AI 对话记录（本机文件）', () => {
     expect(new ConversationStore(dir).list().map((m) => m.id)).toEqual(['ok1'])
     expect(JSON.parse(readFileSync(join(dir, 'ok1.json'), 'utf8')).id).toBe('ok1')
   })
+
+  it('全文搜索：命中标题、提问、回答、SQL，不区分大小写，不匹配模型上下文', async () => {
+    const store = new ConversationStore(newDir())
+    store.save({ id: 's1', title: '订单统计', messages: turn('最近 30 天的订单量', '可以按 created_at 分组统计') })
+    await new Promise((r) => setTimeout(r, 5))
+    store.save({
+      id: 's2',
+      title: '用户留存',
+      messages: [
+        { id: 'u', role: 'user', text: '算一下次日留存', parts: [] },
+        {
+          id: 'a',
+          role: 'assistant',
+          parts: [
+            { type: 'thinking', text: '思考里的 SecretThought' },
+            { type: 'tool', toolUseId: 't', name: 'run_readonly_query', input: { sql: 'SELECT COUNT(*) FROM Login_Events' }, status: 'ok', summary: '1 行' },
+            { type: 'text', text: '次日留存率是 42%' }
+          ],
+          done: true
+        }
+      ]
+    })
+    store.saveModel('s2', { backend: 'api', messages: [{ role: 'user', content: 'CREATE TABLE hidden_schema_table' }] })
+
+    // 标题
+    expect(store.search('订单统计')).toMatchObject([{ id: 's1', matchedIn: 'title' }])
+    expect(store.search('留存').map((h) => h.id)).toEqual(['s2'])
+    const titleOnly = new ConversationStore(newDir())
+    titleOnly.save({ id: 't1', title: '只在标题里', messages: turn('q', 'a') })
+    expect(titleOnly.search('标题')).toEqual([expect.objectContaining({ id: 't1', matchedIn: 'title' })])
+    expect(titleOnly.search('标题')[0].snippet).toBeUndefined()
+    // 提问 / 回答 / SQL，大小写不敏感
+    expect(store.search('30 天')).toMatchObject([{ id: 's1', matchedIn: 'question', snippet: '最近 30 天的订单量' }])
+    expect(store.search('CREATED_AT')).toMatchObject([{ id: 's1', matchedIn: 'answer' }])
+    const sqlHit = store.search('login_events')
+    expect(sqlHit).toMatchObject([{ id: 's2', matchedIn: 'sql' }])
+    expect(sqlHit[0].snippet).toContain('Login_Events')
+    // 思考过程和发给模型的上下文不参与匹配，结果里也不带模型上下文
+    expect(store.search('SecretThought')).toEqual([])
+    expect(store.search('hidden_schema_table')).toEqual([])
+    expect(JSON.stringify(store.search('留存'))).not.toContain('hidden_schema_table')
+    // 无结果、空搜索、正则特殊字符
+    expect(store.search('不存在的词')).toEqual([])
+    expect(store.search('   ')).toEqual([])
+    expect(store.search('COUNT(*)')).toMatchObject([{ id: 's2', matchedIn: 'sql' }])
+  })
+
+  it('全文搜索：片段取命中处前后约 40 个字符，结果最多 50 条', () => {
+    const store = new ConversationStore(newDir())
+    const long = 'a'.repeat(100) + '关键词' + 'b'.repeat(100)
+    store.save({ id: 'l1', title: 't', messages: turn(long, 'x') })
+    const [hit] = store.search('关键词')
+    expect(hit.snippet).toBe('…' + 'a'.repeat(40) + '关键词' + 'b'.repeat(40) + '…')
+    for (let i = 0; i < 60; i++) store.save({ id: `m${i}`, title: `批量 ${i}`, messages: turn('批量提问', 'x') })
+    expect(store.search('批量')).toHaveLength(50)
+  })
+
+  it('重命名后，自动保存不再覆盖标题；旧记录照常用自动标题', () => {
+    const dir = newDir()
+    const store = new ConversationStore(dir)
+    store.save({ id: 'r1', title: '第一条提问', messages: turn('第一条提问', 'a') })
+    const before = store.list()[0].updatedAt
+    store.rename('r1', '  我的  标题 ')
+    expect(store.list()[0]).toMatchObject({ title: '我的 标题', titleEdited: true, updatedAt: before })
+    store.save({ id: 'r1', title: '第一条提问', messages: [...turn('第一条提问', 'a'), ...turn('追问', 'b')] })
+    store.saveModel('r1', { backend: 'api', messages: [] })
+    const reopened = new ConversationStore(dir)
+    expect(reopened.list()[0]).toMatchObject({ title: '我的 标题', messageCount: 4 })
+    expect(reopened.load('r1')?.title).toBe('我的 标题')
+    expect(() => store.rename('r1', '   ')).toThrow('不能为空')
+    expect(() => store.rename('nope', 'x')).toThrow('读取不到')
+    expect(store.rename('r1', 'x'.repeat(200))).toBeUndefined()
+    expect(store.list()[0].title).toHaveLength(120)
+
+    // 旧记录（没有 titleEdited 字段）保存时仍用新的自动标题
+    writeFileSync(join(dir, 'old1.json'), JSON.stringify({ id: 'old1', title: '旧标题', createdAt: 1, updatedAt: 1, messageCount: 2, messages: turn('旧标题', 'a') }))
+    const store2 = new ConversationStore(dir)
+    expect(store2.list().find((m) => m.id === 'old1')).not.toHaveProperty('titleEdited')
+    store2.save({ id: 'old1', title: '新的自动标题', messages: turn('旧标题', 'a') })
+    expect(store2.load('old1')?.title).toBe('新的自动标题')
+  })
+
+  it('清空：删除全部记录文件', () => {
+    const dir = newDir()
+    const store = new ConversationStore(dir)
+    store.save({ id: 'c1', title: 't', messages: turn('q', 'a') })
+    store.saveModel('c2', { backend: 'api', messages: [] })
+    writeFileSync(join(dir, 'c3.json.tmp'), '{}')
+    writeFileSync(join(dir, 'keep.txt'), 'x')
+    store.clear()
+    expect(readdirSync(dir)).toEqual(['keep.txt'])
+    expect(store.list()).toEqual([])
+    expect(store.search('q')).toEqual([])
+    expect(new ConversationStore(dir).list()).toEqual([])
+  })
 })

@@ -149,6 +149,15 @@ export function registerIpc({ store, manager, ai, conversations, mcp }: Deps): v
     ai.forget(id)
     return conversations.list()
   })
+  handle('ai:conversations:search', (query: string) => conversations.search(String(query ?? '')))
+  handle('ai:conversations:rename', (id: string, title: string) => {
+    conversations.rename(id, String(title ?? ''))
+    return conversations.list()
+  })
+  handle('ai:conversations:clear', () => {
+    ai.forgetAll()
+    return conversations.list()
+  })
   handle('ai:approve', (toolUseId: string, approved: boolean) => ai.approve(toolUseId, approved))
   handle('ai:inline', (req: AiInlineRequest) => {
     void ai.inline(req)

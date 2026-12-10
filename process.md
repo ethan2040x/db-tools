@@ -4,7 +4,9 @@
 
 ### 进行中
 
-- **E02-05 对话记录搜索与导出 Markdown** · 状态：进行中 · 档位：轻量流程 · 实现升档：否 · 启动基线：`M package.json`（存量 icon 脚本一行）、`?? .serena/`、`?? build/`、`?? scripts/make-icon.mjs`（均不纳入）· 启动：2026-12-10
+- **E02-06 查询结果一键出图** · 状态：进行中 · 档位：轻量流程 · 实现升档：否 · 含 E02-04 / E02-05 评审遗留的顺带处理 · 启动基线：`M package.json`（存量 icon 脚本一行）、`?? .serena/`、`?? build/`、`?? scripts/make-icon.mjs`（均不纳入）· 启动：2026-12-10
+
+- **E02-05 对话记录搜索与导出 Markdown** · 状态：已完成 · 档位：轻量流程 · 一轮实现 · 改动：主进程全文搜索、重命名（手动标题不被覆盖）、导出 Markdown、设置里清空全部记录 · 验证：typecheck / vitest 214 通过 1 既有跳过 / build / `e2e/smoke-history.mjs` 全过 · 评审：APPROVE，LOW 并入 E02-06 · 已提交：见 git log `feat(E02-05)` · 日志：`docs/development/log/E02-05-history-search-export.md` · 下一张：E02-06
 
 - **E02-04 SQL 收藏夹** · 状态：已完成 · 档位：轻量流程 · 一轮实现 · 改动：`snippets.json` 存储与校验、查询页「历史 / 收藏」面板、收藏按钮、历史加入收藏 · 验证：typecheck / vitest 205 通过 1 既有跳过 / build / `e2e/smoke-snippets.mjs` 全过 · 评审：APPROVE，4 个 LOW 并入 E02-06 · 已提交：见 git log `feat(E02-04)` · 日志：`docs/development/log/E02-04-snippets.md` · 下一张：E02-05
 

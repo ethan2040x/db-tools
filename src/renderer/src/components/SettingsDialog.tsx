@@ -4,6 +4,7 @@ import { AGENT_OPTIONS, MODEL_OPTIONS } from '@shared/types'
 import { api } from '../lib/api'
 import { errMsg, toast } from '../lib/util'
 import { useApp } from '../store'
+import { useChat } from '../chat'
 
 export function SettingsDialog() {
   const open = useApp((s) => s.settingsOpen)
@@ -387,6 +388,32 @@ export function SettingsDialog() {
                     清空历史
                   </button>
                 </div>
+              </div>
+              <div className="form-row">
+                <label>AI 对话记录</label>
+                <div>
+                  <button
+                    className="btn danger"
+                    onClick={async () => {
+                      const ok = await api.ui.confirm({
+                        message: '清空全部 AI 对话记录？',
+                        detail: '正在进行的回答会被停止，保存在本机的全部对话记录都会被删除，无法恢复。',
+                        okLabel: '全部清空',
+                        danger: true
+                      })
+                      if (!ok) return
+                      try {
+                        await useChat.getState().clearAll()
+                        toast('已清空全部对话记录', 'success')
+                      } catch (e) {
+                        toast(errMsg(e), 'error')
+                      }
+                    }}
+                  >
+                    清空全部对话记录
+                  </button>
+                </div>
+                <div className="hint">对话记录只保存在本机应用数据目录。</div>
               </div>
             </>
           )}

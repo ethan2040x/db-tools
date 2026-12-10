@@ -20,6 +20,12 @@
 - `src/main/store.ts` 的 `saveSnippet`：入口先判断参数是对象；`connectionId` / `database` 既不是字符串也不是 null / undefined 时报错，并各加 200 字符的上限。补用例。
 - `e2e/smoke-snippets.mjs` 补两步：选中一段再点「收藏」只保存选区；删除原连接后双击收藏用当前连接打开。
 
+## 顺带处理（E02-05 评审遗留）
+
+- `src/renderer/src/chat.ts` 的 `clearAll`：接口失败时重新拉取历史列表，不要让界面停在「历史为空」的状态。
+- `src/main/ai/history.ts` 的 `snippetAround` 与 `src/shared/chatExport.ts` 的 `markdownFileName`：截断不要落在 emoji 代理对中间；文件名去掉开头的点。补用例。
+- `src/shared/chatExport.ts`：用户提问是纯文本，导出时如果含未闭合的代码围栏，补上闭合，避免吞掉后面的分节。补用例。
+
 ## 验收
 
 - vitest：推断逻辑（时间列、文本列、数值字符串、全空列、单行、无数值列、超行数）与刻度计算。

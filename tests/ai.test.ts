@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { createServer, type Server } from 'node:http'
-import { existsSync, mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -371,6 +371,23 @@ describe('对话记录保存在本机', () => {
     svc.forget('gone2')
     await p
     expect(existsSync(join(historyDir, 'gone2.json'))).toBe(false)
+  })
+
+  it('清空全部：停止进行中的回答，记录文件全部删除且不会被写回', async () => {
+    const historyDir = join(dir, 'conversations-clear')
+    const history = new ConversationStore(historyDir)
+    const svc = newService(history)
+    queue.push({ blocks: [{ type: 'text', text: '你好' }], stop: 'end_turn' })
+    await svc.chat({ conversationId: 'all1', text: '你好', context: ctx })
+    history.save({ id: 'all1', title: '你好', messages: [{ id: 'u', role: 'user', text: '你好', parts: [] }] })
+    queue.push({ blocks: [{ type: 'text', text: '很长的回答' }], stop: 'end_turn', delayMs: 2000 })
+    const p = svc.chat({ conversationId: 'all2', text: '写很长的东西', context: ctx })
+    await until(() => requests.length === 2)
+    svc.forgetAll()
+    await p
+    expect(events.at(-1)).toMatchObject({ type: 'done', stopReason: 'aborted' })
+    expect(readdirSync(historyDir)).toEqual([])
+    expect(history.list()).toEqual([])
   })
 })
 
