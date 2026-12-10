@@ -89,6 +89,9 @@ class HardCancel extends Error {}
 /** 准备阶段收到取消 */
 class PrepareCancelled extends Error {}
 
+/** 准备阶段的一步等待数据库超时 */
+class PrepareTimeout extends Error {}
+
 interface Plan {
   table: string
   columns: string[]
@@ -249,7 +252,7 @@ export class ImportService {
         fn()
       }
       const timer = setTimeout(
-        () => settle(() => reject(new Error(`准备阶段等待数据库超过 ${Math.round(this.prepareTimeoutMs / 1000)} 秒：目标表可能被锁住，请稍后再试`))),
+        () => settle(() => reject(new PrepareTimeout(`准备阶段等待数据库超过 ${Math.round(this.prepareTimeoutMs / 1000)} 秒：目标表可能被锁住，请稍后再试`))),
         this.prepareTimeoutMs
       )
       const onAbort = () => settle(() => reject(new PrepareCancelled('已取消')))
@@ -416,6 +419,10 @@ export class ImportService {
         detail = await this.prep(job, manager.describeTable(target))
       } catch (e) {
         if (!tableCreated || e instanceof PrepareCancelled) throw e
+        // 超时：表确实已经建好，只是读结构时等不到数据库（多半被锁住），不要报成需要自行清理建表语句
+        if (e instanceof PrepareTimeout) {
+          throw new Error(`表「${target.table}」已创建，但读取表结构超时（等待数据库超过 ${Math.round(this.prepareTimeoutMs / 1000)} 秒，表可能被锁住），没有开始写入数据。稍后可以右键这张表选「导入数据…」重新导入`)
+        }
         tableCreated = false
         throw new Error(`建表语句已执行，但找不到表「${target.table}」（${errorMessage(e)}）。请检查语句里的表名，语句建出的表需要自行清理`)
       }

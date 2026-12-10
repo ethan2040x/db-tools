@@ -38,6 +38,12 @@
 - 不在对话面板里加模型 / 强度的快捷切换，只在设置里改。
 - 不为 Claude Code、Codex 做动态拉取模型列表。
 
+## 顺带处理（E02-09 评审遗留）
+
+- `src/shared/testData.ts` 的 `checkTestDataSql`：括号未闭合或字符串未结束时报错（模型输出被截断的典型形态），不要显示「校验通过」。`src/main/ai/service.ts` 的内联生成在 `stop_reason === 'max_tokens'` 时给出「输出被截断」的提示（测试数据、备注、导入草稿、⌘K 都适用）。补用例。
+- `src/renderer/src/components/TestDataDialog.tsx`：流式 delta 的拼接改用函数式更新，避免同一次渲染前连续两个 delta 丢掉前一个。
+- `src/main/ai/testData.ts`：外键键值不要截断后加「…」（模型会把它当成真实键值）；超过 200 字符的键值直接跳过。补用例。
+
 ## 验收
 
 - vitest：

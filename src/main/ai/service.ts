@@ -2,7 +2,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { AiChatRequest, AiContext, AiEvent, AiInlineEvent, AiInlineRequest, AiUsage, DatabaseAnnotations, DbType, ImportAssistRequest } from '@shared/types'
+import type { AiChatRequest, AiContext, AiEvent, AiInlineEvent, AiInlineRequest, AiUsage, DatabaseAnnotations, DbType, ImportAssistRequest, TestDataRequest } from '@shared/types'
 import { stripCodeFence } from '@shared/sql'
 import { annotationKey } from '@shared/annotations'
 import { AI_SAMPLE_CELL_CHARS, clipSamples, clipText } from '@shared/importing'
@@ -23,8 +23,10 @@ import {
   IMPORT_DDL_SYSTEM_PROMPT,
   IMPORT_MAPPING_SYSTEM_PROMPT,
   INLINE_SYSTEM_PROMPT,
+  TESTDATA_SYSTEM_PROMPT,
   agentPreamble
 } from './prompts'
+import { buildTestDataPrompt, gatherTestData } from './testData'
 import { SESSION_MCP_NAME, SessionMcp, type SessionMcpEndpoint } from '../mcp/session'
 import { DB_TOOL_DESCRIPTIONS, DB_TOOL_JSON_SCHEMAS, DB_TOOL_NAMES, type ToolTarget, formatTableDetail, runDbTool } from './tools'
 
@@ -587,18 +589,22 @@ export class AiService {
     const cfg = this.deps.getConfig()
     try {
       const assist = req.importAssist
-      const system = assist
-        ? assist.kind === 'mapping'
-          ? IMPORT_MAPPING_SYSTEM_PROMPT
-          : IMPORT_DDL_SYSTEM_PROMPT
-        : req.annotate
-          ? ANNOTATE_SYSTEM_PROMPT
-          : INLINE_SYSTEM_PROMPT
-      const text = assist
-        ? await this.buildImportText(req.context, assist, req.instruction)
-        : req.annotate
-          ? await this.buildAnnotateText(req.context, req.annotate, req.instruction)
-          : await this.buildUserText(undefined, req.context, `需求：${req.instruction}`)
+      const system = req.testData
+        ? TESTDATA_SYSTEM_PROMPT
+        : assist
+          ? assist.kind === 'mapping'
+            ? IMPORT_MAPPING_SYSTEM_PROMPT
+            : IMPORT_DDL_SYSTEM_PROMPT
+          : req.annotate
+            ? ANNOTATE_SYSTEM_PROMPT
+            : INLINE_SYSTEM_PROMPT
+      const text = req.testData
+        ? await this.buildTestDataText(req.context, req.testData, req.instruction)
+        : assist
+          ? await this.buildImportText(req.context, assist, req.instruction)
+          : req.annotate
+            ? await this.buildAnnotateText(req.context, req.annotate, req.instruction)
+            : await this.buildUserText(undefined, req.context, `需求：${req.instruction}`)
       if (cfg.backend === 'agent') {
         const out = await this.agentInline(cfg, system, text, abort, (delta) => emit({ type: 'delta', text: delta }))
         if (abort.signal.aborted) throw new AgentError('已取消')
@@ -609,7 +615,8 @@ export class AiService {
       const stream = bundle.client.beta.messages.stream(
         {
           model: cfg.model,
-          max_tokens: 16000,
+          // 测试数据最多 200 行，输出可能较长
+          max_tokens: req.testData ? 64000 : 16000,
           system,
           messages: [{ role: 'user', content: text }],
           thinking: { type: 'adaptive' },
@@ -690,6 +697,21 @@ export class AiService {
     const types = (Array.isArray(a.inferredTypes) ? a.inferredTypes : []).slice(0, columns.length).map((t) => clipText(String(t), 40))
     const target = `<target table="${table}"${schema ? ` schema="${schema}"` : ''} />`
     return `${header}\n\n${target}\n\n${fileBlock}\n\n<inferred_types>\n${JSON.stringify(types)}\n</inferred_types>\n\n请为新表 ${table} 写建表语句。${extra}`
+  }
+
+  /**
+   * 「AI 生成测试数据」的输入：目标表结构（含业务备注）、每个外键最多 50 组现有键值、勾选时各表最多 5 行样例。
+   * 键值和样例都走驱动的只读执行；被引用的表为空时在这里抛错，不调用模型。
+   */
+  private async buildTestDataText(ctx: AiContext, req: TestDataRequest, instruction: string): Promise<string> {
+    if (!ctx.connectionId) throw new Error('没有选中数据库连接')
+    const connectionId = ctx.connectionId
+    const serverVersion = await this.serverVersion(connectionId)
+    const driver = await this.deps.manager.ready(connectionId)
+    const database = ctx.database || this.deps.manager.defaultDatabase(connectionId) || ''
+    const header = contextBlock({ ctx: { connectionId, database }, dialect: driver.type, connectionName: this.deps.connectionName(connectionId), serverVersion })
+    const input = await gatherTestData(this.deps.manager, { connectionId, database, header, req, instruction })
+    return buildTestDataPrompt(input)
   }
 
   cancelInline(requestId: string): void {

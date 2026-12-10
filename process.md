@@ -4,7 +4,9 @@
 
 ### 进行中
 
-- **E02-09 AI 生成测试数据** · 状态：进行中 · 档位：轻量流程 · 实现升档：否 · 含 E02-08 评审遗留的顺带处理 · 启动基线：`M package.json`（存量 icon 脚本一行）、`?? .serena/`、`?? build/`、`?? scripts/make-icon.mjs`（均不纳入）· 启动：2026-12-10
+- **E02-10 Redis Cluster / Sentinel** · 状态：进行中 · 档位：完整流程（任务卡指定；需启动测试容器做集成验证）· 实现升档：否 · 启动基线：`M package.json`（存量 icon 脚本一行）、`?? .serena/`、`?? build/`、`?? scripts/make-icon.mjs`（均不纳入）· 启动：2026-12-10
+
+- **E02-09 AI 生成测试数据** · 状态：已完成 · 档位：轻量流程 · 一轮实现 · 改动：右键表生成测试数据（`ai:inline` 新分支、外键键值与样例经只读路径取、本地校验、对话框）；并处理了 E02-08 的评审遗留 · 验证：typecheck / vitest 398 通过 1 既有跳过 / build / `e2e/smoke-testdata.mjs` 全过 · 评审：APPROVE，LOW 并入 E02-12 · 已提交：见 git log `feat(E02-09)` · 日志：`docs/development/log/E02-09-test-data.md` · 下一张：E02-10
 
 - **E02-08 数据导入（CSV / JSON，AI 列映射）** · 状态：有遗留（DONE_WITH_CONCERNS）· 档位：完整流程，实现升档 · 三轮实现 · 改动：CSV / JSON 流式解析、`src/main/db/import.ts`（整体回滚 / 跳过出错行、分批、可取消含硬取消、准备阶段）、各驱动的写连接、导入向导、AI 映射与建表草稿 · 验证：typecheck / vitest 380 通过 1 既有跳过 / build / `e2e/smoke-import.mjs` 全过 · 评审：第三次 APPROVE · 遗留：Doris / SelectDB 未实测等，见日志 · 已提交：见 git log `feat(E02-08)` · 日志：`docs/development/log/E02-08-import.md` · 下一张：E02-09
 

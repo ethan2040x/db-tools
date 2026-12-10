@@ -1,6 +1,6 @@
 // 端到端验证「数据导入（CSV / JSON，AI 列映射）」：node e2e/smoke-import.mjs（需先 npx electron-vite build；不依赖 docker 示例库）
 // 覆盖：右键表「导入数据…」→ 选文件（打开文件对话框由脚本替换）→ 预览 → AI 建议映射（模拟 API）→ 导入到已有表并检查行数；
-// 右键连接「导入为新表…」→ AI 生成建表语句（模拟 API）→ 导入为新表并检查行数；发给模型的样例不超过 5 行。
+// 右键连接「导入为新表…」→ 表名填已存在的表，准备阶段失败后返回上一步修改 → AI 生成建表语句（模拟 API）→ 导入为新表并检查行数；发给模型的样例不超过 5 行。
 import { _electron as electron } from 'playwright'
 import { createServer } from 'node:http'
 import { execFileSync } from 'node:child_process'
@@ -180,6 +180,20 @@ await win.waitForSelector('.import-preview tbody tr')
 check((await win.locator('.import-modal .segmented button.on').first().textContent()).includes('JSON'), '应识别为 JSON')
 await win.click('.import-modal .modal-foot button:text("下一步")')
 await win.waitForSelector('.import-ddl')
+
+step('准备阶段失败（表已存在）：清掉任务状态，可以返回上一步修改后重新开始')
+await win.fill('.import-table-name', 'users')
+await win.click('.import-modal button:text("按样例重新生成")')
+await win.click('.import-modal .modal-foot button:text("下一步")')
+await win.click('.import-modal button.import-start')
+await win.waitForSelector('.import-modal .import-error:has-text("已经存在")')
+check((await win.locator('.import-result').count()) === 0, '准备阶段失败后不应停在结果页')
+check(await win.locator('.import-modal button.import-start').isEnabled(), '准备阶段失败后「开始导入」应可再次点击')
+check((await win.locator('.import-modal .modal-foot button:text("关闭")').count()) === 1, '准备阶段失败后底部按钮应恢复为「关闭」')
+await win.click('.import-modal .modal-foot button:text("上一步")')
+await win.waitForSelector('.import-ddl')
+check(count('users') === usersBefore + 8, '准备阶段失败不应写入数据')
+
 await win.fill('.import-table-name', 'imp_products')
 await win.click('.import-modal button:has-text("AI 生成建表语句")')
 await win.waitForFunction((ddl) => document.querySelector('.import-ddl')?.value === ddl, DDL)

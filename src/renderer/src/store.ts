@@ -29,6 +29,14 @@ export interface ImportTarget {
   table?: string
 }
 
+/** 「AI 生成测试数据」对话框的目标表 */
+export interface TestDataDialogTarget {
+  connectionId: string
+  database: string
+  schema?: string
+  table: string
+}
+
 export interface TreeSelection {
   connectionId?: string
   database?: string
@@ -49,6 +57,8 @@ interface AppState {
   settingsOpen: boolean
   /** 数据导入向导（null 表示关闭） */
   importDialog: ImportTarget | null
+  /** AI 生成测试数据对话框（null 表示关闭） */
+  testDataDialog: TestDataDialogTarget | null
   /** 侧边栏刷新信号：key → 版本号 */
   treeVersion: Record<string, number>
 
@@ -69,6 +79,8 @@ interface AppState {
   setSettingsOpen(open: boolean): void
   openImportDialog(target: ImportTarget): void
   closeImportDialog(): void
+  openTestDataDialog(target: TestDataDialogTarget): void
+  closeTestDataDialog(): void
   setSettings(s: SettingsPublic): void
   refreshTree(key: string): void
 }
@@ -87,6 +99,7 @@ export const useApp = create<AppState>()((set, get) => ({
   connectionDialog: { open: false },
   settingsOpen: false,
   importDialog: null,
+  testDataDialog: null,
   treeVersion: {},
 
   async init() {
@@ -206,6 +219,14 @@ export const useApp = create<AppState>()((set, get) => ({
 
   closeImportDialog() {
     set({ importDialog: null })
+  },
+
+  openTestDataDialog(target) {
+    set({ testDataDialog: target })
+  },
+
+  closeTestDataDialog() {
+    set({ testDataDialog: null })
   },
 
   setSettings(settings) {

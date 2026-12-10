@@ -10,6 +10,7 @@ import { AiPanel } from './components/AiPanel'
 import { ConnectionDialog } from './components/ConnectionDialog'
 import { SettingsDialog } from './components/SettingsDialog'
 import { ImportDialog } from './components/ImportDialog'
+import { TestDataDialog } from './components/TestDataDialog'
 import { QueryTab } from './tabs/QueryTab'
 import { TableDataTab } from './tabs/TableDataTab'
 import { StructureTab } from './tabs/StructureTab'
@@ -258,6 +259,7 @@ export function App() {
       <ConnectionDialog />
       <SettingsDialog />
       <ImportDialog />
+      <TestDataDialog />
       <Toasts />
     </div>
   )

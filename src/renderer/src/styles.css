@@ -2228,3 +2228,53 @@ button {
   gap: 8px;
   word-break: break-all;
 }
+
+/* ---------- AI 生成测试数据 ---------- */
+
+.testdata-modal {
+  width: 720px;
+}
+.testdata-banner {
+  border-radius: 6px;
+  border-bottom: none;
+}
+.testdata-fks {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.testdata-preview {
+  margin: 0;
+  max-height: 280px;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  user-select: text;
+}
+.testdata-sql {
+  min-height: 240px;
+  font-size: 12px;
+}
+.testdata-check {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12.5px;
+}
+.testdata-ok {
+  color: var(--success);
+}
+.testdata-issue.error {
+  color: var(--danger);
+}
+.testdata-issue.warning {
+  color: var(--warning);
+}
+.testdata-check-note {
+  font-size: 11.5px;
+}

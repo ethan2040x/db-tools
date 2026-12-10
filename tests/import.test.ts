@@ -625,6 +625,43 @@ describe('SQLite 上的完整导入', () => {
   })
 })
 
+describe('E02-09 顺带：建表后读表结构超时', () => {
+  it('提示表已创建、读取表结构超时，不报成需要自行清理建表语句', async () => {
+    const dbFile = join(dir, 'sample-timeout.sqlite')
+    execFileSync(process.execPath, [join(__dirname, '../scripts/make-sample-sqlite.mjs'), dbFile])
+    const h = harness('describe-timeout', 300)
+    const conn = h.store.saveConnection({ name: 'sqlite', type: 'sqlite', filePath: dbFile } as ConnectionInput)
+    // 建表之前不读表结构（只查对象列表）；建表之后读表结构一直等不到
+    const spy = vi.spyOn(h.manager, 'describeTable').mockImplementation(() => new Promise(() => undefined))
+    try {
+      const info = await h.files.register(file('timeout.csv', 'a\n1\n'))
+      const r = await runImport(h, {
+        token: info.token,
+        parse: CSV,
+        fileColumns: ['a'],
+        target: { connectionId: conn.id, database: 'main', table: 'imp_timeout' },
+        mapping: [{ source: 0, target: 'a' }],
+        emptyAsNull: true,
+        onError: 'rollback',
+        batchSize: 500,
+        createTableSql: 'CREATE TABLE imp_timeout (a TEXT)'
+      })
+      expect(r.status).toBe('failed')
+      expect(r.tableCreated).toBe(true)
+      expect(r.message).toContain('表「imp_timeout」已创建，但读取表结构超时')
+      expect(r.message).not.toContain('自行清理')
+      expect(r.inserted).toBe(0)
+    } finally {
+      spy.mockRestore()
+      await h.manager.closeAll()
+    }
+    const db = new DatabaseSync(dbFile)
+    const n = Number((db.prepare('SELECT COUNT(*) AS n FROM imp_timeout').get() as { n: number }).n)
+    db.close()
+    expect(n).toBe(0)
+  })
+})
+
 // ---------------- MySQL / PostgreSQL（docker 示例库可用时） ----------------
 
 function portOpen(port: number): Promise<boolean> {

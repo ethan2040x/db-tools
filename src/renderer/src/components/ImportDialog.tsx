@@ -285,6 +285,19 @@ function ImportWizard({ target }: { target: ImportTarget }) {
     if (result && (result.inserted > 0 || result.tableCreated)) refreshTree(`conn:${target.connectionId}`)
   }, [result, refreshTree, target.connectionId])
 
+  // 准备阶段失败（还没有开始写入，例如表已存在、字段不存在、引擎不支持整体回滚）：
+  // 清掉任务状态，把原因显示在上方，可以返回上一步修改后重新开始
+  useEffect(() => {
+    if (!result || closingRef.current) return
+    if (result.status === 'failed' && result.phase === 'preparing' && result.inserted === 0 && !result.tableCreated) {
+      setError(result.message)
+      jobRef.current = null
+      setJobId(null)
+      setResult(null)
+      setProgress(null)
+    }
+  }, [result])
+
   const cancelJob = () => {
     if (jobId) void api.imports.cancel(jobId)
   }

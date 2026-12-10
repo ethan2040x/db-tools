@@ -106,6 +106,7 @@ function ObjectGroup(props: { conn: ConnectionInfo; database: string; schema?: s
   const refreshTree = useApp((s) => s.refreshTree)
   const setSelection = useApp((s) => s.setSelection)
   const openImportDialog = useApp((s) => s.openImportDialog)
+  const openTestDataDialog = useApp((s) => s.openTestDataDialog)
   const sendChat = useChat((s) => s.send)
   const objects = props.objects.filter((o) => o.type === type && (!filter || o.name.toLowerCase().includes(filter)))
   if (filter && objects.length === 0) return null
@@ -136,7 +137,10 @@ function ObjectGroup(props: { conn: ConnectionInfo; database: string; schema?: s
       { id: 'ai', label: `AI 解读这个${n}` },
       { id: 'copy', label: '复制名称' },
       // 数据导入：只读连接置灰（主进程同样会拒绝）
-      ...(canImport(conn) && !isView ? [{ type: 'separator' as const }, { id: 'import', label: '导入数据…', enabled: !conn.readonly }] : []),
+      // 测试数据只产出 INSERT 语句文本，只读连接上也可以生成和复制（执行按钮置灰）
+      ...(canImport(conn) && !isView
+        ? [{ type: 'separator' as const }, { id: 'import', label: '导入数据…', enabled: !conn.readonly }, { id: 'testdata', label: 'AI 生成测试数据…' }]
+        : []),
       ...(isEs && isView
         ? []
         : [
@@ -164,6 +168,18 @@ function ObjectGroup(props: { conn: ConnectionInfo; database: string; schema?: s
         return void api.ui.copyText(o.name)
       case 'import':
         return openImportDialog({ connectionId: conn.id, database, schema, table: o.name })
+      case 'testdata': {
+        if (conn.env === 'prod') {
+          const ok = await api.ui.confirm({
+            message: `「${conn.name}」是${ENV_LABEL.prod}环境连接，确定要为表「${o.name}」生成测试数据吗？`,
+            detail: '生成的 INSERT 语句只会显示在对话框里；执行时还会在查询页再确认一次。一般不建议往生产库写入测试数据。',
+            okLabel: '继续',
+            danger: true
+          })
+          if (!ok) return
+        }
+        return openTestDataDialog({ connectionId: conn.id, database, schema, table: o.name })
+      }
       case 'truncate':
       case 'drop': {
         const verb = choice === 'drop' ? '删除' : '清空'

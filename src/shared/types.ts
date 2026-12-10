@@ -466,6 +466,21 @@ export interface AiInlineRequest {
    * - create-table：输出一条 CREATE TABLE 语句，只放进编辑框由用户确认。
    */
   importAssist?: ImportAssistRequest
+  /**
+   * AI 生成测试数据（对象树右键表「AI 生成测试数据…」）：给出时忽略编辑器内容，instruction 是补充说明。
+   * 主进程查出外键候选值（和勾选时的样例行）后请模型输出 INSERT 语句，done 事件的 sql 字段即为语句文本；
+   * 不执行任何写操作。被引用的表为空时不调用模型，直接以 error 事件提示。
+   */
+  testData?: TestDataRequest
+}
+
+export interface TestDataRequest {
+  schema?: string
+  table: string
+  /** 行数，1 到 200（主进程再校验一次） */
+  rows: number
+  /** 附带目标表和被引用表各最多 5 行样例 */
+  useSamples: boolean
 }
 
 export interface ImportAssistRequest {
