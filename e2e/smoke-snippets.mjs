@@ -1,6 +1,7 @@
 // 端到端验证「SQL 收藏夹」：node e2e/smoke-snippets.mjs（需先 npx electron-vite build；不依赖 docker 示例库）
 // 覆盖：工具栏「收藏」存下当前 SQL → 收藏页签搜索（名称 / 标签 / SQL，多词）→ 单击插入编辑器 →
-// 历史条目「加入收藏」→ 重命名改标签 → 双击在新查询页打开 → 别的连接下标出原连接名 → 重启后仍在 → 删除（先取消再确认）。
+// 历史条目「加入收藏」→ 重命名改标签 → 双击在新查询页打开 → 别的连接下标出原连接名 → 重启后仍在 → 删除（先取消再确认）→
+// 选中一段再收藏只保存选区 → 删除原连接后双击收藏用当前连接打开。
 import { _electron as electron } from 'playwright'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, statSync } from 'node:fs'
@@ -32,7 +33,14 @@ const shot = async (name) => {
 async function launch() {
   const app = await electron.launch({ args: ['.'], cwd: root, env: { ...process.env, DBTOOLS_USER_DATA: userData } })
   // 原生确认框无法用 Playwright 点击：记录弹出的内容，按 __confirm 选择按钮（0 = 确定，1 = 取消）
-  await app.evaluate(({ dialog }) => {
+  await app.evaluate(({ dialog, Menu }) => {
+    // 原生右键菜单同样无法点击：按 __pick 选中同名菜单项
+    globalThis.__pick = null
+    Menu.prototype.popup = function (opts) {
+      const item = this.items.find((i) => i.label === globalThis.__pick)
+      if (item) item.click()
+      opts?.callback?.()
+    }
     globalThis.__confirm = 0
     globalThis.__dialogs = []
     dialog.showMessageBox = async (...args) => {
@@ -212,6 +220,82 @@ await del()
 await win.waitForFunction((sel) => document.querySelectorAll(sel).length === 1, `${panel} .snippet-item`)
 saved = readSnippets()
 check(saved.length === 1 && saved[0].name === '用户名查询（改）', '确认后应只剩 1 条')
+
+// ---------------- 选区收藏 ----------------
+step('选中一段再点「收藏」只保存选区')
+await newQuery('示例库')
+const PART = 'SELECT name FROM users WHERE id = 2'
+await setEditor(`SELECT 1;\n${PART}`)
+await win.click(`${body} .cm-content`)
+await win.keyboard.press('Meta+ArrowDown')
+await win.keyboard.press('Shift+Home')
+await win.click(`${body} .toolbar button:has-text("收藏")`)
+await win.waitForSelector('.snippet-dialog .snippet-preview')
+const preview = await win.locator('.snippet-dialog .snippet-preview').innerText()
+check(preview.trim() === PART, `表单里应只预览选中的部分，实际：${preview}`)
+await fillDialog('选区', '')
+const part = readSnippets().find((s) => s.name === '选区')
+check(part && part.sql === PART && part.connectionId === connA, `应只保存选区并绑定当前连接：${JSON.stringify(part)}`)
+
+// ---------------- 面板细节 ----------------
+step('收藏表单里按 Esc 只关表单，背后的面板保留')
+await win.click(`${body} .toolbar .lib-toggle`)
+await win.click(`${panel} .segmented button:text-is("历史")`)
+const h1 = win.locator(`${panel} .history-item`).first()
+await h1.hover()
+await h1.locator('.lib-action[title="加入收藏"]').click()
+await win.waitForSelector('.modal.snippet-dialog')
+await win.keyboard.press('Escape')
+await win.waitForSelector('.modal.snippet-dialog', { state: 'detached' })
+await win.waitForTimeout(200)
+check((await win.locator(panel).count()) === 1, 'Esc 关闭收藏表单时不应连面板一起关')
+await win.keyboard.press('Escape')
+await win.waitForSelector(panel, { state: 'detached' })
+
+step('窗口变矮时面板不超出视口；工具栏横向滚动时关闭面板')
+const oldSize = await app.evaluate(({ BrowserWindow }) => {
+  const w = BrowserWindow.getAllWindows()[0]
+  const size = w.getSize()
+  // 窗口有最小尺寸限制，测试里临时放开
+  w.setMinimumSize(400, 300)
+  w.setSize(720, 360)
+  return size
+})
+await win.waitForFunction(() => window.innerHeight < 400)
+await win.click(`${body} .toolbar .lib-toggle`)
+await win.waitForSelector(panel)
+const box = await win.locator(panel).evaluate((el) => ({ bottom: el.getBoundingClientRect().bottom, vh: window.innerHeight }))
+check(box.bottom <= box.vh, `面板底部超出视口：${JSON.stringify(box)}`)
+await win.waitForTimeout(200)
+check((await win.locator(panel).count()) === 1, '打开面板后不应因为按钮滚进视野而立即关闭')
+const scrolled = await win.locator(`${body} .toolbar`).evaluate((el) => {
+  el.scrollLeft = el.scrollLeft > 0 ? 0 : 200
+  return el.scrollWidth > el.clientWidth
+})
+check(scrolled, '窗口变窄后工具栏应可以横向滚动')
+await win.waitForSelector(panel, { state: 'detached' })
+await win.locator(`${body} .toolbar`).evaluate((el) => (el.scrollLeft = 0))
+await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setSize(w, h), oldSize)
+
+// ---------------- 原连接删除后双击打开 ----------------
+step('删除原连接后，双击收藏用当前连接打开')
+const connB = JSON.parse(readFileSync(join(userData, 'connections.json'), 'utf8')).find((c) => c.name === '另一个库').id
+await setConfirm(0)
+await app.evaluate((_, l) => (globalThis.__pick = l), '删除连接…')
+await win.click('.tree-row:has(.label:text-is("示例库"))', { button: 'right' })
+await win.waitForSelector('.tree-row:has(.label:text-is("示例库"))', { state: 'detached' })
+check(!JSON.parse(readFileSync(join(userData, 'connections.json'), 'utf8')).some((c) => c.id === connA), '原连接应已删除')
+await newQuery('另一个库')
+await openSnippets()
+await win.fill(search, '选区')
+await win.waitForFunction((sel) => document.querySelectorAll(sel).length === 1, `${panel} .snippet-item`)
+const before = await win.locator('.tab').count()
+await win.locator(`${panel} .snippet-item`).first().dblclick()
+await win.waitForFunction((n) => document.querySelectorAll('.tab').length === n + 1, before)
+await win.waitForSelector('.tab.active:has-text("选区")')
+await win.waitForFunction((sql) => document.querySelector('.tab-body:not(.hidden) .cm-content')?.textContent?.includes(sql), PART)
+const opened = await win.locator(`${body} .toolbar select`).first().inputValue()
+check(opened === connB, `应使用当前连接（另一个库）打开，实际连接 id：${opened}`)
 
 await app.close()
 const realErrors = errors.filter((e) => !/Autofill|DevTools/.test(e))

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { conversationToMarkdown, escapeCell, fenced, markdownFileName } from '../src/shared/chatExport'
+import { closeOpenFence, conversationToMarkdown, escapeCell, fenced, markdownFileName } from '../src/shared/chatExport'
 import type { ChatMessage } from '@shared/types'
 
 const messages: ChatMessage[] = [
@@ -92,5 +92,34 @@ describe('对话导出 Markdown', () => {
   it('默认文件名去掉不允许的字符', () => {
     expect(markdownFileName('a/b:c*?"<>|\nd')).toBe('a_b_c______ d.md'.replace(' ', '_'))
     expect(markdownFileName('   ')).toBe('对话记录.md')
+  })
+
+  it('文件名去掉开头的点，截断不落在 emoji 代理对中间', () => {
+    expect(markdownFileName('.env 怎么配')).toBe('env 怎么配.md')
+    expect(markdownFileName('.. . 隐藏')).toBe('隐藏.md')
+    expect(markdownFileName('...')).toBe('对话记录.md')
+    // 59 个字符 + emoji：第 60 个字符是完整的 emoji，不会只留下半个代理对
+    const name = markdownFileName('a'.repeat(59) + '😀😀')
+    expect(name).toBe('a'.repeat(59) + '😀.md')
+    expect(name).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
+  })
+
+  it('用户提问里未闭合的代码围栏在导出时补上闭合', () => {
+    expect(closeOpenFence('看下这段\n```sql\nselect 1')).toBe('看下这段\n```sql\nselect 1\n```')
+    expect(closeOpenFence('````\n```\nx')).toBe('````\n```\nx\n````')
+    expect(closeOpenFence('~~~\nx')).toBe('~~~\nx\n~~~')
+    // 已闭合、行内反引号、不是围栏的写法都不动
+    expect(closeOpenFence('```\nx\n```')).toBe('```\nx\n```')
+    expect(closeOpenFence('用 ``` 包起来')).toBe('用 ``` 包起来')
+    expect(closeOpenFence('```a`b\nx')).toBe('```a`b\nx')
+    expect(closeOpenFence('```\nx\n```\n```py\ny')).toBe('```\nx\n```\n```py\ny\n```')
+    const md = conversationToMarkdown({
+      title: 't',
+      messages: [
+        { id: 'u', role: 'user', text: '```sql\nselect 1', parts: [] },
+        { id: 'a', role: 'assistant', parts: [{ type: 'text', text: '好的' }], done: true }
+      ]
+    })
+    expect(md).toContain('## 提问\n\n```sql\nselect 1\n```\n\n## 回答\n\n好的')
   })
 })

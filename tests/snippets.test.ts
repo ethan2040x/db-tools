@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AppStore } from '../src/main/store'
 import {
+  MAX_SNIPPET_BINDING,
   MAX_SNIPPET_NAME,
   MAX_SNIPPET_SQL,
   MAX_SNIPPET_TAG,
@@ -82,6 +83,25 @@ describe('收藏的本机存储', () => {
     expect(() => store.saveSnippet({ id: ok.id, name: '' })).toThrow()
     expect(store.listSnippets()[0].name).toBe(ok.name)
     expect(store.listSnippets()).toHaveLength(1)
+  })
+
+  it('参数不是对象、连接 / 库绑定格式不对或超长时报错，且不改动已有数据', () => {
+    const store = new AppStore(newDir(), identity)
+    for (const bad of [null, undefined, 'x', 1, ['a']]) {
+      expect(() => store.saveSnippet(bad as never)).toThrow('收藏参数格式不对')
+    }
+    expect(() => store.saveSnippet({ name: 'a', sql: 'SELECT 1', connectionId: 1 as unknown as string })).toThrow('连接格式不对')
+    expect(() => store.saveSnippet({ name: 'a', sql: 'SELECT 1', database: { x: 1 } as unknown as string })).toThrow('数据库格式不对')
+    expect(() => store.saveSnippet({ name: 'a', sql: 'SELECT 1', connectionId: 'c'.repeat(MAX_SNIPPET_BINDING + 1) })).toThrow(`${MAX_SNIPPET_BINDING}`)
+    expect(() => store.saveSnippet({ name: 'a', sql: 'SELECT 1', database: 'd'.repeat(MAX_SNIPPET_BINDING + 1) })).toThrow(`${MAX_SNIPPET_BINDING}`)
+    expect(store.listSnippets()).toEqual([])
+    // 刚好到上限、null 和不传都可以
+    const ok = store.saveSnippet({ name: 'a', sql: 'SELECT 1', connectionId: 'c'.repeat(MAX_SNIPPET_BINDING), database: null })
+    expect(ok.connectionId).toHaveLength(MAX_SNIPPET_BINDING)
+    expect(ok.database).toBeUndefined()
+    // 修改时同样校验，失败不改动原数据
+    expect(() => store.saveSnippet({ id: ok.id, name: 'b', database: false as unknown as string })).toThrow('数据库格式不对')
+    expect(store.listSnippets()[0]).toEqual(ok)
   })
 
   it('连续修改按 id 单条生效，不会互相覆盖', () => {

@@ -22,7 +22,8 @@ import {
   Trash2,
   X,
   XCircle,
-  ListTree
+  ListTree,
+  ChartColumn
 } from 'lucide-react'
 import { DB_TYPE_LABEL, effectiveDbType, isSingleDatabase, type ConversationMeta, type ConversationSearchHit } from '@shared/types'
 import { conversationToMarkdown, markdownFileName, type ExportConversation } from '@shared/chatExport'
@@ -31,6 +32,7 @@ import { activeQueryTabId, getAiContext, useApp } from '../store'
 import { api } from '../lib/api'
 import { commands, errMsg, highlightSql, toast } from '../lib/util'
 import { DataGrid } from './DataGrid'
+import { ResultChart } from './ResultChart'
 
 // ---------------- 代码块 ----------------
 
@@ -146,6 +148,8 @@ const TOOL_LABEL: Record<string, { label: string; icon: ReactNode }> = {
 function ToolCard({ part }: { part: Extract<ChatPart, { type: 'tool' }> }) {
   const approve = useChat((s) => s.approve)
   const [showGrid, setShowGrid] = useState(true)
+  // 表格 / 图表只是显示状态，不随对话记录保存
+  const [view, setView] = useState<'grid' | 'chart'>('grid')
   const meta = TOOL_LABEL[part.name] ?? { label: part.name, icon: <Sparkles size={13} /> }
   const input = part.input
   const sql = typeof input.sql === 'string' ? input.sql : undefined
@@ -196,10 +200,30 @@ function ToolCard({ part }: { part: Extract<ChatPart, { type: 'tool' }> }) {
         </div>
       )}
       {part.status === 'error' && part.summary && <div className="tool-err">{part.summary}</div>}
-      {part.resultSet && showGrid && part.resultSet.columns.length > 0 && (
-        <div className="tool-grid">
-          <DataGrid columns={part.resultSet.columns} rows={part.resultSet.rows} />
+      {part.resultSet && showGrid && part.resultSet.columns.length > 0 && part.resultSet.rows.length > 0 && (
+        <div className="tool-viewbar">
+          <div className="segmented">
+            <button className={view === 'grid' ? 'on' : ''} onClick={() => setView('grid')} title="表格视图">
+              <Table2 size={11} /> 表格
+            </button>
+            <button className={view === 'chart' ? 'on' : ''} onClick={() => setView('chart')} title="把结果画成图表">
+              <ChartColumn size={11} /> 图表
+            </button>
+          </div>
         </div>
+      )}
+      {part.resultSet && showGrid && part.resultSet.columns.length > 0 && view === 'chart' && part.resultSet.rows.length > 0 ? (
+        <div className="tool-chart">
+          <ResultChart resultSet={part.resultSet} />
+        </div>
+      ) : (
+        part.resultSet &&
+        showGrid &&
+        part.resultSet.columns.length > 0 && (
+          <div className="tool-grid">
+            <DataGrid columns={part.resultSet.columns} rows={part.resultSet.rows} />
+          </div>
+        )
       )}
       {part.resultSet?.raw && showGrid && (
         <details className="tool-raw">

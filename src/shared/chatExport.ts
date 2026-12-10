@@ -99,18 +99,47 @@ export function conversationToMarkdown(c: ExportConversation, opts: ExportOption
   if (c.updatedAt) meta.push(`- 最后更新：${formatTime(c.updatedAt)}`)
   if (meta.length) out.push(meta.join('\n'))
   for (const m of c.messages) {
-    if (m.role === 'user') out.push(`## 提问\n\n${(m.text ?? '').trim()}`)
+    if (m.role === 'user') out.push(`## 提问\n\n${closeOpenFence((m.text ?? '').trim())}`)
     else out.push(`## 回答\n\n${assistantBody(m, opts)}`)
   }
   return out.join('\n\n') + '\n'
 }
 
-/** 导出文件的默认文件名：去掉文件名里不允许的字符 */
+/**
+ * 用户提问是纯文本：其中的代码围栏（``` 或 ~~~）没有闭合时在末尾补上，
+ * 否则导出的 Markdown 里后面的分节都会被吞进这个代码块。
+ */
+export function closeOpenFence(text: string): string {
+  let open: { char: string; len: number } | null = null
+  for (const line of text.split(/\r\n|\r|\n/)) {
+    const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+    if (!m) continue
+    const char = m[1][0]
+    const len = m[1].length
+    if (!open) {
+      // 反引号围栏的信息串里不能再有反引号，否则不是围栏
+      if (char === '`' && m[2].includes('`')) continue
+      open = { char, len }
+    } else if (char === open.char && len >= open.len && !m[2].trim()) {
+      open = null
+    }
+  }
+  return open ? `${text}\n${open.char.repeat(open.len)}` : text
+}
+
+/** 按字符（码点）截取，不把 emoji 等代理对从中间切开 */
+function sliceChars(s: string, max: number): string {
+  const chars = Array.from(s)
+  return chars.length > max ? chars.slice(0, max).join('') : s
+}
+
+/** 导出文件的默认文件名：去掉文件名里不允许的字符和开头的点（避免成为隐藏文件） */
 export function markdownFileName(title: string): string {
-  const base = title
+  const cleaned = title
     .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 60)
+    .replace(/^[.\s]+/, '')
+  const base = sliceChars(cleaned, 60).trim()
   return `${base || '对话记录'}.md`
 }

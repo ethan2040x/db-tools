@@ -90,6 +90,8 @@ const api: DbToolsApi = {
     readTextFile: (opts) => call('ui:readTextFile', opts),
     writeTextFile: (path, content) => call('ui:writeTextFile', path, content),
     copyText: (text) => call('ui:copyText', text),
+    saveBinaryFile: (opts) => call('ui:saveBinaryFile', opts),
+    copyImage: (png) => call('ui:copyImage', png),
     onMenu: (cb) => subscribe<string>('menu:command', cb),
     setTheme: (theme) => call('ui:setTheme', theme)
   }

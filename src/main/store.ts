@@ -20,7 +20,7 @@ import type {
   ThemeSetting
 } from '@shared/types'
 import { normalizeAnnotation } from '@shared/annotations'
-import { checkSnippetName, checkSnippetSql, checkSnippetTags, normalizeStoredSnippet } from '@shared/snippets'
+import { checkSnippetBinding, checkSnippetName, checkSnippetSql, checkSnippetTags, normalizeStoredSnippet } from '@shared/snippets'
 
 /** 加解密适配器：生产环境用 Electron safeStorage（macOS 钥匙串），测试中可替换 */
 export interface SecretCodec {
@@ -347,6 +347,9 @@ export class AppStore implements HostKeyStore {
    * 名称、标签、SQL 在这里校验长度，超限直接报错。
    */
   saveSnippet(input: SnippetInput): Snippet {
+    if (!isPlainObject(input)) throw new Error('收藏参数格式不对')
+    checkSnippetBinding(input.connectionId, '连接')
+    checkSnippetBinding(input.database, '数据库')
     const now = Date.now()
     let saved: Snippet
     if (input.id) {

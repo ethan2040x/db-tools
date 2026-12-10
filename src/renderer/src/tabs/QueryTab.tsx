@@ -20,7 +20,8 @@ import {
   Gauge,
   Braces,
   Star,
-  Table2
+  Table2,
+  ChartColumn
 } from 'lucide-react'
 import type { DbType, SchemaSnapshot, SqlDialect, StatementResult } from '@shared/types'
 import { DB_TYPE_LABEL, isSingleDatabase, sqlDialect } from '@shared/types'
@@ -36,6 +37,7 @@ import { SqlEditor } from '../components/SqlEditor'
 import { DataGrid } from '../components/DataGrid'
 import { ProdBadge } from '../components/EnvBadge'
 import { QueryLibrary, SnippetDialog, newSnippetDraft, type SnippetDraft } from '../components/QueryLibrary'
+import { ResultChart } from '../components/ResultChart'
 
 const FORMATTER_LANG: Record<SqlDialect, 'mysql' | 'postgresql' | 'sqlite'> = {
   mysql: 'mysql',
@@ -88,7 +90,9 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
   const [snippetsKey, setSnippetsKey] = useState(0)
   const [editorHeight, setEditorHeight] = useState<number | null>(null)
   const [dirty, setDirty] = useState(false)
-  const [showJson, setShowJson] = useState(false)
+  /** 结果区的视图：表格、图表，或 Elasticsearch 的原始 JSON */
+  const [resultView, setResultView] = useState<'grid' | 'chart' | 'json'>('grid')
+  const showJson = resultView === 'json'
 
   const viewRef = useRef<EditorView | null>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
@@ -674,14 +678,23 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
               </span>
             ))}
             <span style={{ flex: 1 }} />
-            {current?.resultSet?.raw && activeResult !== 'messages' && (
-              <div className="segmented" style={{ marginRight: 6 }}>
-                <button className={showJson ? '' : 'on'} onClick={() => setShowJson(false)} title="表格视图">
-                  <Table2 size={12} /> 表格
-                </button>
-                <button className={showJson ? 'on' : ''} onClick={() => setShowJson(true)} title="原始 JSON 响应">
-                  <Braces size={12} /> JSON
-                </button>
+            {current?.resultSet && activeResult !== 'messages' && (current.resultSet.columns.length > 0 || current.resultSet.raw) && (
+              <div className="segmented result-view" style={{ marginRight: 6 }}>
+                {current.resultSet.columns.length > 0 && (
+                  <>
+                    <button className={resultView === 'grid' || (resultView === 'json' && !current.resultSet.raw) ? 'on' : ''} onClick={() => setResultView('grid')} title="表格视图">
+                      <Table2 size={12} /> 表格
+                    </button>
+                    <button className={resultView === 'chart' ? 'on' : ''} onClick={() => setResultView('chart')} title="把结果画成图表">
+                      <ChartColumn size={12} /> 图表
+                    </button>
+                  </>
+                )}
+                {current.resultSet.raw && (
+                  <button className={showJson || current.resultSet.columns.length === 0 ? 'on' : ''} onClick={() => setResultView('json')} title="原始 JSON 响应">
+                    <Braces size={12} /> JSON
+                  </button>
+                )}
               </div>
             )}
             {current?.resultSet && (
@@ -762,6 +775,8 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
             <div className="editor-wrap" style={{ flex: 1 }}>
               <SqlEditor key={`json-${activeResult}`} value={current.resultSet.raw} type={type} mode="json" readOnly />
             </div>
+          ) : resultView === 'chart' ? (
+            <ResultChart key={activeResult} resultSet={current.resultSet} />
           ) : (
             <DataGrid key={activeResult} columns={current.resultSet.columns} rows={current.resultSet.rows} />
           )}

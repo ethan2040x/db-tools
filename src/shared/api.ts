@@ -113,6 +113,10 @@ export interface DbToolsApi {
     readTextFile(opts: { filters?: { name: string; extensions: string[] }[] }): Promise<{ path: string; content: string } | null>
     writeTextFile(path: string, content: string): Promise<void>
     copyText(text: string): Promise<void>
+    /** 另存为二进制文件（如图表 PNG）：路径只能来自保存对话框；取消时返回 null */
+    saveBinaryFile(opts: { defaultName: string; data: Uint8Array; filters?: { name: string; extensions: string[] }[] }): Promise<string | null>
+    /** 把 PNG 图片复制到剪贴板 */
+    copyImage(png: Uint8Array): Promise<void>
     onMenu(cb: (command: string) => void): () => void
     setTheme(theme: 'system' | 'light' | 'dark'): Promise<void>
   }

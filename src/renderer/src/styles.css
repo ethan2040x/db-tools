@@ -1717,3 +1717,137 @@ button {
   word-break: break-all;
   user-select: text;
 }
+
+/* ---------- 查询结果图表 ---------- */
+
+.chart-view {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.chart-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.chart-controls .segmented button {
+  padding: 2px 8px;
+  font-size: 12px;
+}
+.chart-controls .segmented button:disabled {
+  opacity: 0.4;
+}
+.chart-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--fg-muted);
+}
+.chart-field .select {
+  max-width: 160px;
+}
+.chart-series {
+  flex-wrap: wrap;
+}
+.chart-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 160px;
+  padding: 1px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chart-chip.on {
+  color: var(--fg);
+  background: var(--bg-hover);
+}
+.chart-chip i,
+.chart-tooltip i {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+.chart-note {
+  padding: 3px 10px;
+  font-size: 11.5px;
+  border-bottom: 1px solid var(--border);
+}
+.chart-area {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.chart-svg {
+  display: block;
+  font-family: var(--font);
+}
+.chart-empty {
+  padding: 14px 12px;
+  font-size: 12.5px;
+}
+.chart-tooltip {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+  max-width: 220px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-elev);
+  box-shadow: var(--shadow);
+  font-size: 11.5px;
+}
+.chart-tooltip-head {
+  margin-bottom: 3px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chart-tooltip-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.chart-tooltip-row .name {
+  flex: 1;
+  min-width: 0;
+  color: var(--fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chart-tooltip-row .value {
+  font-family: var(--mono);
+  user-select: text;
+}
+.tool-card .tool-viewbar {
+  display: flex;
+  align-items: center;
+  padding: 4px 8px;
+  border-top: 1px solid var(--border);
+}
+.tool-card .tool-viewbar .segmented button {
+  padding: 1px 8px;
+  font-size: 11.5px;
+}
+.tool-card .tool-chart {
+  height: 260px;
+  display: flex;
+  border-top: 1px solid var(--border);
+}

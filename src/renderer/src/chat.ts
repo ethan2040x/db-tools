@@ -102,7 +102,17 @@ export const useChat = create<ChatState>()((set, get) => ({
   async clearAll() {
     // 先切到新的空对话：旧对话停止时发来的事件会因为对话标识不同而被忽略，也就不会再写回记录
     set({ conversationId: uid(), messages: [], busy: false, history: [] })
-    set({ history: await api.ai.clearConversations() })
+    try {
+      set({ history: await api.ai.clearConversations() })
+    } catch (e) {
+      // 清空失败时记录可能还在（或只删了一部分）：重新拉取列表，别让界面停在「历史为空」
+      try {
+        set({ history: await api.ai.listConversations() })
+      } catch {
+        // 拉取也失败时保持现状，错误照常抛给调用方提示
+      }
+      throw e
+    }
   },
 
   async send(text, context) {

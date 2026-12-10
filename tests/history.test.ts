@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ConversationStore } from '../src/main/ai/history'
+import { ConversationStore, snippetAround } from '../src/main/ai/history'
 import type { ChatMessage } from '@shared/types'
 
 const newDir = () => join(mkdtempSync(join(tmpdir(), 'dbtools-history-')), 'conversations')
@@ -137,6 +137,19 @@ describe('AI 对话记录（本机文件）', () => {
     expect(hit.snippet).toBe('…' + 'a'.repeat(40) + '关键词' + 'b'.repeat(40) + '…')
     for (let i = 0; i < 60; i++) store.save({ id: `m${i}`, title: `批量 ${i}`, messages: turn('批量提问', 'x') })
     expect(store.search('批量')).toHaveLength(50)
+  })
+
+  it('搜索片段的截断不落在 emoji 代理对中间', () => {
+    const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+    // 起点：命中前 40 个 UTF-16 单元正好切在一个 emoji 的两半之间
+    const before = '😀' + 'a'.repeat(39)
+    const text = 'x'.repeat(10) + before + '关键词' + 'b'.repeat(39) + '😀' + 'y'.repeat(10)
+    const index = text.indexOf('关键词')
+    const snip = snippetAround(text, index, 3)
+    expect(snip).not.toMatch(lone)
+    expect(snip).toBe('…' + before + '关键词' + 'b'.repeat(39) + '😀' + '…')
+    // 不在代理对中间时保持原来的 40 个字符
+    expect(snippetAround('c'.repeat(100), 50, 1)).toBe('…' + 'c'.repeat(81) + '…')
   })
 
   it('重命名后，自动保存不再覆盖标题；旧记录照常用自动标题', () => {

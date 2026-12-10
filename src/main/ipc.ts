@@ -1,4 +1,4 @@
-import { BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, type MenuItemConstructorOptions } from 'electron'
+import { BrowserWindow, ClipboardItem, Menu, clipboard, dialog, ipcMain, nativeImage, nativeTheme, type MenuItemConstructorOptions } from 'electron'
 import { readFile, writeFile } from 'node:fs/promises'
 import type {
   AiChatRequest,
@@ -23,6 +23,7 @@ import type { AiService } from './ai/service'
 import type { ConversationStore } from './ai/history'
 import type { McpBridge } from './mcp/bridge'
 import { errorMessage } from './db/driver'
+import { checkBinary } from './binary'
 
 interface Deps {
   store: AppStore
@@ -218,6 +219,19 @@ export function registerIpc({ store, manager, ai, conversations, mcp }: Deps): v
     await writeFile(path, content, 'utf8')
   })
   handle('ui:copyText', (text: string) => clipboard.writeText(text))
+  handle('ui:saveBinaryFile', async (opts: { defaultName: string; data: Uint8Array; filters?: Electron.FileFilter[] }) => {
+    const data = checkBinary(opts?.data)
+    const r = await dialog.showSaveDialog(focusedWindow()!, { defaultPath: String(opts.defaultName ?? ''), filters: opts.filters })
+    if (r.canceled || !r.filePath) return null
+    await writeFile(r.filePath, data)
+    return r.filePath
+  })
+  handle('ui:copyImage', async (png: Uint8Array) => {
+    const data = checkBinary(png)
+    if (nativeImage.createFromBuffer(data).isEmpty()) throw new Error('图片内容无效，无法复制')
+    // 当前 Electron 的剪贴板是异步的 W3C 风格接口（没有 writeImage），图片以 image/png 写入
+    await clipboard.write([new ClipboardItem({ 'image/png': new Blob([new Uint8Array(data)], { type: 'image/png' }) })])
+  })
   handle('ui:setTheme', (theme: ThemeSetting) => {
     nativeTheme.themeSource = theme
   })

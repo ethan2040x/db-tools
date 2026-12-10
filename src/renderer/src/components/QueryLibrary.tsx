@@ -73,7 +73,15 @@ export function SnippetDialog({ draft, onClose, onSaved }: { draft: SnippetDraft
 
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal snippet-dialog" onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+      <div
+        className="modal snippet-dialog"
+        onKeyDown={(e) => {
+          if (e.key !== 'Escape') return
+          // 只关表单：不让 Esc 继续传到 window，否则背后的「历史 / 收藏」面板也会跟着关
+          e.stopPropagation()
+          onClose()
+        }}
+      >
         <div className="modal-head">{editing ? '编辑收藏' : '加入收藏'}</div>
         <div className="modal-body">
           <div className="form-row">
@@ -185,15 +193,29 @@ export function QueryLibrary(props: {
     }
   }, [])
 
-  const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
+  const [pos, setPos] = useState<{ top: number; left: number; maxHeight: number } | null>(null)
   useEffect(() => {
     const place = () => {
       const r = props.anchor?.getBoundingClientRect()
-      if (r) setPos({ top: r.bottom + 4, left: Math.max(8, Math.min(r.left, window.innerWidth - 528)) })
+      if (!r) return
+      const top = r.bottom + 4
+      // 面板不超出视口：高度取 420px 与下方可用高度的较小值
+      setPos({ top, left: Math.max(8, Math.min(r.left, window.innerWidth - 528)), maxHeight: Math.max(120, Math.min(420, window.innerHeight - top - 8)) })
     }
     place()
     window.addEventListener('resize', place)
-    return () => window.removeEventListener('resize', place)
+    // 面板是 fixed 定位，工具栏横向滚动后会和按钮错位：滚动时直接关闭。
+    // 只比较滚动位置：打开前把按钮滚进视野产生的滚动事件可能在面板挂载后才到，不算
+    const toolbar = props.anchor?.closest('.toolbar')
+    const startLeft = toolbar?.scrollLeft ?? 0
+    const onScroll = () => {
+      if (toolbar && toolbar.scrollLeft !== startLeft) closeRef.current()
+    }
+    toolbar?.addEventListener('scroll', onScroll)
+    return () => {
+      window.removeEventListener('resize', place)
+      toolbar?.removeEventListener('scroll', onScroll)
+    }
   }, [props.anchor])
 
   const shown = useMemo(() => filterSnippets(snippets ?? [], query), [snippets, query])
@@ -222,7 +244,7 @@ export function QueryLibrary(props: {
   }
 
   return (
-    <div ref={ref} className="dropdown lib-panel" style={{ position: 'fixed', top: pos?.top ?? 0, left: pos?.left ?? 0, visibility: pos ? 'visible' : 'hidden' }}>
+    <div ref={ref} className="dropdown lib-panel" style={{ position: 'fixed', top: pos?.top ?? 0, left: pos?.left ?? 0, maxHeight: pos?.maxHeight, visibility: pos ? 'visible' : 'hidden' }}>
       <div className="lib-head">
         <div className="segmented">
           <button className={view === 'history' ? 'on' : ''} onClick={() => setView('history')}>

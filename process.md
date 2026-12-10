@@ -4,7 +4,9 @@
 
 ### 进行中
 
-- **E02-06 查询结果一键出图** · 状态：进行中 · 档位：轻量流程 · 实现升档：否 · 含 E02-04 / E02-05 评审遗留的顺带处理 · 启动基线：`M package.json`（存量 icon 脚本一行）、`?? .serena/`、`?? build/`、`?? scripts/make-icon.mjs`（均不纳入）· 启动：2026-12-10
+- **E02-07 执行计划可视化 + AI 诊断** · 状态：进行中 · 档位：轻量流程 · 实现升档：否 · 含 E02-01 复审遗留的顺带处理（改 `checkReadonlySql`，评审需重点复核）· 启动基线：`M package.json`（存量 icon 脚本一行）、`?? .serena/`、`?? build/`、`?? scripts/make-icon.mjs`（均不纳入）· 启动：2026-12-10
+
+- **E02-06 查询结果一键出图** · 状态：已完成 · 档位：轻量流程 · 两轮实现 · 改动：`src/shared/chart.ts` 推断与刻度、`ResultChart`（折线 / 柱状 / 饼图）、查询页与 AI 卡片的表格 / 图表切换、导出 PNG 与复制；并处理了 E02-04 / E02-05 的评审遗留 · 验证：typecheck / vitest 249 通过 1 既有跳过 / build / `e2e/smoke-charts.mjs` 全过 · 评审：APPROVE · 已提交：见 git log `feat(E02-06)` · 日志：`docs/development/log/E02-06-charts.md` · 下一张：E02-07
 
 - **E02-05 对话记录搜索与导出 Markdown** · 状态：已完成 · 档位：轻量流程 · 一轮实现 · 改动：主进程全文搜索、重命名（手动标题不被覆盖）、导出 Markdown、设置里清空全部记录 · 验证：typecheck / vitest 214 通过 1 既有跳过 / build / `e2e/smoke-history.mjs` 全过 · 评审：APPROVE，LOW 并入 E02-06 · 已提交：见 git log `feat(E02-05)` · 日志：`docs/development/log/E02-05-history-search-export.md` · 下一张：E02-06
 

@@ -10,6 +10,15 @@ export const MAX_SNIPPET_TAG = 30
 export const MAX_SNIPPET_TAGS = 10
 /** SQL 的长度上限（字符） */
 export const MAX_SNIPPET_SQL = 200000
+/** 绑定的连接 id、库名的长度上限（字符） */
+export const MAX_SNIPPET_BINDING = 200
+
+/** 校验连接 / 库绑定：只能是字符串、null 或不传（null 和空串表示解除绑定），不能超长 */
+export function checkSnippetBinding(v: unknown, label: string): void {
+  if (v === undefined || v === null) return
+  if (typeof v !== 'string') throw new Error(`收藏绑定的${label}格式不对`)
+  if (v.length > MAX_SNIPPET_BINDING) throw new Error(`收藏绑定的${label}不能超过 ${MAX_SNIPPET_BINDING} 个字符`)
+}
 
 /** 校验并规范化名称：去掉首尾空白，不能为空，不能超长 */
 export function checkSnippetName(v: unknown): string {

@@ -206,11 +206,17 @@ function findInMessages(messages: ChatMessage[], re: RegExp): { kind: MatchKind;
 
 /** 命中处前后各取约 40 个字符；空白逐个换成空格，长度不变，方便界面按原词高亮 */
 export function snippetAround(text: string, index: number, length: number): string {
-  const start = Math.max(0, index - SNIPPET_CONTEXT)
-  const end = Math.min(text.length, index + length + SNIPPET_CONTEXT)
+  let start = Math.max(0, index - SNIPPET_CONTEXT)
+  let end = Math.min(text.length, index + length + SNIPPET_CONTEXT)
+  // 不把 emoji 等代理对从中间截断：起点落在低位代理上时前移一位，终点前一位是高位代理时后移一位
+  if (start > 0 && isLowSurrogate(text.charCodeAt(start))) start--
+  if (end < text.length && isHighSurrogate(text.charCodeAt(end - 1))) end++
   const body = text.slice(start, end).replace(/\s/g, ' ')
   return (start > 0 ? '…' : '') + body + (end < text.length ? '…' : '')
 }
+
+const isHighSurrogate = (c: number) => c >= 0xd800 && c <= 0xdbff
+const isLowSurrogate = (c: number) => c >= 0xdc00 && c <= 0xdfff
 
 function settle(m: ChatMessage): ChatMessage {
   if (m.role !== 'assistant' || m.done) return m
