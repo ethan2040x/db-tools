@@ -1,11 +1,12 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { ChevronDown, ChevronRight, Database, Eye, Folder, FolderOpen, Layers, Loader2, Plus, Search, Server, Table2 } from 'lucide-react'
 import type { ConnectionInfo, DbObject, ObjectType } from '@shared/types'
-import { DB_TYPE_LABEL, SINGLE_DB_NAME, effectiveDbType, isSingleDatabase, sqlDialect } from '@shared/types'
+import { DB_TYPE_LABEL, ENV_LABEL, SINGLE_DB_NAME, connectionColor, effectiveDbType, isSingleDatabase, sqlDialect } from '@shared/types'
 import { api } from '../lib/api'
 import { errMsg, toast } from '../lib/util'
 import { useApp } from '../store'
 import { useChat } from '../chat'
+import { EnvBadge } from './EnvBadge'
 
 const TYPE_COLOR: Record<string, string> = {
   mysql: '#0a84ff',
@@ -30,11 +31,13 @@ function Row(props: {
   onDoubleClick?: () => void
   onContextMenu?: () => void
   title?: string
+  /** 左侧色条（连接颜色） */
+  accent?: string
 }) {
   return (
     <div
       className={`tree-row ${props.selected ? 'selected' : ''}`}
-      style={{ paddingLeft: 4 + props.depth * 14 }}
+      style={{ paddingLeft: 4 + props.depth * 14, boxShadow: props.accent ? `inset 3px 0 0 ${props.accent}` : undefined }}
       onClick={() => {
         props.onClick?.()
         if (props.expandable && !props.onDoubleClick) props.onToggle?.()
@@ -130,8 +133,9 @@ function ObjectGroup(props: { conn: ConnectionInfo; database: string; schema?: s
         ? []
         : [
             { type: 'separator' as const },
-            ...(isView || isRedis ? [] : [{ id: 'truncate', label: isEs ? '清空索引（删除所有文档）…' : '清空表…' }]),
-            { id: 'drop', label: isRedis ? '删除这个分组下的全部键…' : `删除${n}…` }
+            // 只读连接：清空 / 删除置灰（主进程同样会拒绝）
+            ...(isView || isRedis ? [] : [{ id: 'truncate', label: isEs ? '清空索引（删除所有文档）…' : '清空表…', enabled: !conn.readonly }]),
+            { id: 'drop', label: isRedis ? '删除这个分组下的全部键…' : `删除${n}…`, enabled: !conn.readonly }
           ])
     ])
     const ref = { connectionId: conn.id, database, schema, table: o.name }
@@ -154,7 +158,7 @@ function ObjectGroup(props: { conn: ConnectionInfo; database: string; schema?: s
       case 'drop': {
         const verb = choice === 'drop' ? '删除' : '清空'
         const ok = await api.ui.confirm({
-          message: `确定要${verb}${n}「${o.name}」吗？`,
+          message: `${conn.env === 'prod' ? `【生产环境「${conn.name}」】` : ''}确定要${verb}${n}「${o.name}」吗？`,
           detail: isRedis ? `匹配 ${o.name} 的所有键都会被永久删除，无法恢复。` : choice === 'drop' ? `${n}的结构和所有数据都会被永久删除，无法恢复。` : `${n}中所有数据都会被删除，无法恢复。`,
           okLabel: verb,
           danger: true
@@ -380,8 +384,16 @@ function ConnectionNode({ conn, filter }: { conn: ConnectionInfo; filter: string
         onContextMenu={() => void menu()}
         icon={connecting ? <Loader2 size={14} className="spin" /> : <Server size={14} color={TYPE_COLOR[effectiveDbType(conn.type, connected)]} />}
         label={conn.name}
-        title={`${DB_TYPE_LABEL[effectiveDbType(conn.type, connected)]} · ${conn.type === 'sqlite' ? conn.filePath : `${conn.host}:${conn.port}`}${connected ? `\n${connected}` : ''}`}
-        badge={connected ? <span className="dot" style={{ background: 'var(--success)' }} /> : null}
+        title={`${DB_TYPE_LABEL[effectiveDbType(conn.type, connected)]} · ${conn.type === 'sqlite' ? conn.filePath : `${conn.host}:${conn.port}`}${
+          conn.env ? `\n环境：${ENV_LABEL[conn.env]}` : ''
+        }${conn.readonly ? '\n只读连接' : ''}${connected ? `\n${connected}` : ''}`}
+        accent={connectionColor(conn)}
+        badge={
+          <>
+            <EnvBadge conn={conn} />
+            {connected ? <span className="dot" style={{ background: 'var(--success)' }} /> : null}
+          </>
+        }
       />
       {open &&
         connected &&

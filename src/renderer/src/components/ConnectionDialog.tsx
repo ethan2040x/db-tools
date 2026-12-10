@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { CheckCircle2, FilePlus2, FolderOpen, Loader2, XCircle } from 'lucide-react'
-import type { ConnectionInput, DbType } from '@shared/types'
-import { DB_TYPES, DB_TYPE_LABEL, DEFAULT_PORT } from '@shared/types'
+import type { ConnectionEnv, ConnectionInput, DbType } from '@shared/types'
+import { CONNECTION_COLORS, CONNECTION_ENVS, DB_TYPES, DB_TYPE_LABEL, DEFAULT_PORT, ENV_DEFAULT_COLOR, ENV_LABEL } from '@shared/types'
 
 const DEFAULT_USER: Record<DbType, string | undefined> = {
   mysql: 'root',
@@ -60,6 +60,9 @@ export function ConnectionDialog() {
       authMode: type === 'elasticsearch' ? (form.authMode ?? 'basic') : undefined
     })
   }
+  // 选「生产」时默认勾上只读（用户可以再取消）
+  const setEnv = (env: ConnectionEnv | undefined) => set(env === 'prod' && form.env !== 'prod' ? { env, readonly: true } : { env })
+
   const isEs = form.type === 'elasticsearch'
   const isRedis = form.type === 'redis'
   const apiKeyMode = isEs && form.authMode === 'apikey'
@@ -74,6 +77,9 @@ export function ConnectionDialog() {
     filePath: form.filePath,
     ssl: form.ssl,
     authMode: form.type === 'elasticsearch' ? (form.authMode ?? 'basic') : undefined,
+    env: form.env,
+    color: form.color,
+    readonly: !!form.readonly,
     user: form.type === 'elasticsearch' && form.authMode === 'apikey' ? undefined : form.user,
     name: form.name.trim() || (form.type === 'sqlite' ? (form.filePath?.split('/').pop() ?? 'SQLite') : `${form.host}:${form.port}`),
     password: password ? password : isEdit && editing?.hasPassword ? undefined : ''
@@ -238,6 +244,48 @@ export function ConnectionDialog() {
               </div>
             </>
           )}
+          <div className="form-row">
+            <label>环境</label>
+            <div className="segmented">
+              <button className={!form.env ? 'on' : ''} onClick={() => setEnv(undefined)}>
+                未设置
+              </button>
+              {CONNECTION_ENVS.map((env) => (
+                <button key={env} className={form.env === env ? 'on' : ''} onClick={() => setEnv(env)}>
+                  {ENV_LABEL[env]}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="form-row">
+            <label>颜色</label>
+            <div className="color-swatches">
+              <button
+                className={`color-swatch auto ${!form.color ? 'on' : ''}`}
+                title={form.env ? `按环境自动：${ENV_LABEL[form.env]}` : '不设颜色'}
+                onClick={() => set({ color: undefined })}
+              >
+                {form.env ? <span className="dot" style={{ background: ENV_DEFAULT_COLOR[form.env] }} /> : null} 自动
+              </button>
+              {CONNECTION_COLORS.map((c) => (
+                <button
+                  key={c.value}
+                  className={`color-swatch ${form.color === c.value ? 'on' : ''}`}
+                  style={{ background: c.value }}
+                  title={c.label}
+                  aria-label={`颜色：${c.label}`}
+                  onClick={() => set({ color: c.value })}
+                />
+              ))}
+            </div>
+          </div>
+          <div className="form-row">
+            <label>只读</label>
+            <label className="form-inline" style={{ textAlign: 'left', color: 'var(--fg)' }}>
+              <input type="checkbox" checked={!!form.readonly} onChange={(e) => set({ readonly: e.target.checked })} /> 只读连接：拒绝执行写语句，表数据不可编辑
+            </label>
+            <div className="hint">只读是应用层保护，不能替代数据库账号权限；生产库建议同时使用只读账号。</div>
+          </div>
         </div>
         <div className="modal-foot">
           <div className="grow">

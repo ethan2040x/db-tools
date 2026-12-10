@@ -14,7 +14,7 @@ import type {
 } from '@shared/types'
 import { DB_TYPE_LABEL } from '@shared/types'
 import { firstKeyword, quoteIdent, splitStatements } from '@shared/sql'
-import { SqlDriver, type Session, errorMessage, normalizeRows } from './driver'
+import { SqlDriver, type Session, type SessionOptions, errorMessage, normalizeRows } from './driver'
 
 const READONLY_TIMEOUT_MS = 30_000
 
@@ -79,16 +79,38 @@ class MysqlSession implements Session {
   constructor(
     private conn: Connection,
     private pool: Pool,
-    database: string | undefined
+    database: string | undefined,
+    private readonly readonly = false
   ) {
     this.database = database
+  }
+
+  /**
+   * 只读会话：每条语句前重新设会话只读并开只读事务，语句后回滚。
+   * 即使语句检查漏掉，前一条里的 SET SESSION TRANSACTION READ WRITE / START TRANSACTION READ WRITE 也影响不到下一条；
+   * DDL 的隐式提交之后也仍在会话级只读下执行。
+   */
+  private async runGuarded(sql: string, rowLimit: number): Promise<StatementResult> {
+    if (!this.readonly) return runOne(this.conn, sql, rowLimit)
+    const started = performance.now()
+    try {
+      await this.conn.query('SET SESSION TRANSACTION READ ONLY')
+      await this.conn.query('START TRANSACTION READ ONLY')
+    } catch (e) {
+      return { sql, kind: 'error', error: `无法开启只读事务：${errorMessage(e)}`, durationMs: performance.now() - started }
+    }
+    try {
+      return await runOne(this.conn, sql, rowLimit)
+    } finally {
+      await this.conn.query('ROLLBACK').catch(() => undefined)
+    }
   }
 
   async execute(sql: string, rowLimit: number): Promise<StatementResult[]> {
     const results: StatementResult[] = []
     let changedDb = false
     for (const stmt of splitStatements(sql, 'mysql')) {
-      const r = await runOne(this.conn, stmt.sql, rowLimit)
+      const r = await this.runGuarded(stmt.sql, rowLimit)
       results.push(r)
       if (['USE', 'SWITCH'].includes(firstKeyword(stmt.sql, 'mysql'))) changedDb = true
       if (r.kind === 'error') break
@@ -126,6 +148,8 @@ export class MysqlDriver extends SqlDriver {
   /** 连接类型选了 MySQL、实际连的是 Doris / SelectDB 时，按服务端版本标识识别出的引擎 */
   private detectedEngine?: 'doris' | 'selectdb'
   private detecting?: Promise<void>
+  /** 引擎识别是否成功完成过（识别失败时为 false，下次再试） */
+  private engineKnown = false
 
   constructor(private cfg: ConnectionInput) {
     super()
@@ -143,6 +167,7 @@ export class MysqlDriver extends SqlDriver {
       (rows) => {
         const comment = String(rows[0]?.c ?? '')
         const engine = /selectdb/i.test(comment) ? 'selectdb' : /doris/i.test(comment) ? 'doris' : undefined
+        this.engineKnown = true
         if (engine) {
           this.detectedEngine = engine
           this.isDoris = true
@@ -439,10 +464,30 @@ export class MysqlDriver extends SqlDriver {
     }
   }
 
-  async openSession(database?: string): Promise<Session> {
+  async openSession(database?: string, opts?: SessionOptions): Promise<Session> {
     const db = database ?? this.cfg.database
+    if (opts?.readonly) {
+      // 只读会话需要先识别引擎：存成 MySQL 类型的 Doris 不支持只读事务语法。识别失败时不能当成 MySQL 将就，直接报错
+      await this.detectEngine()
+      if (!this.isDoris && !this.engineKnown) {
+        throw new Error('无法识别数据库引擎（查询 @@version_comment 失败），为安全起见没有打开只读会话，请检查连接后重试。')
+      }
+    }
     const conn = await mysql.createConnection({ ...baseOptions(this.cfg), database: db || undefined })
-    return new MysqlSession(conn, this.pool, db || undefined)
+    if (opts?.readonly && !this.isDoris) {
+      // 只读连接：会话级只读，之后的每条语句（含自动提交）写非临时表都会被 MySQL 拒绝。
+      // Doris / SelectDB 没有只读事务，只靠上层的语句检查。
+      try {
+        await conn.query('SET SESSION TRANSACTION READ ONLY')
+      } catch (e) {
+        await conn.end().catch(() => conn.destroy())
+        throw new Error(
+          `这个服务器不支持会话级只读（SET SESSION TRANSACTION READ ONLY 失败：${errorMessage(e)}），无法为只读连接打开查询会话。` +
+            '可能是以 MySQL 类型保存的 TiDB、StarRocks 等兼容引擎；如需只读访问，请改用只有 SELECT 权限的账号并取消连接的“只读”设置。'
+        )
+      }
+    }
+    return new MysqlSession(conn, this.pool, db || undefined, !!opts?.readonly && !this.isDoris)
   }
 
   async close(): Promise<void> {

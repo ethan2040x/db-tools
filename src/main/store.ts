@@ -119,6 +119,12 @@ export class AppStore {
     return { ...rest, hasPassword: !!passwordEnc }
   }
 
+  /** 不含密码的连接信息；不存在时返回 undefined */
+  getConnection(id: string): ConnectionInfo | undefined {
+    const c = this.connections.find((x) => x.id === id)
+    return c ? this.toInfo(c) : undefined
+  }
+
   /** 返回带明文密码的完整配置，仅供主进程建立连接使用 */
   getConnectionConfig(id: string): ConnectionInput & { id: string } {
     const c = this.connections.find((x) => x.id === id)

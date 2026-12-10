@@ -31,7 +31,6 @@ export function splitStatements(text: string, dialect: SqlDialect): SqlStatement
 
   while (i < n) {
     const ch = text[i]
-    const next = text[i + 1]
 
     // MySQL 客户端 DELIMITER 指令：只在行首（忽略前导空白）识别
     if (dialect === 'mysql' && (ch === 'D' || ch === 'd') && isDirectivePosition(text, i, stmtStart, dialect)) {
@@ -45,31 +44,10 @@ export function splitStatements(text: string, dialect: SqlDialect): SqlStatement
       }
     }
 
-    if (ch === '-' && next === '-') {
-      i = skipToLineEnd(text, i)
+    const seg = scanSpecial(text, i, dialect)
+    if (seg) {
+      i = seg.end
       continue
-    }
-    if (ch === '#' && dialect === 'mysql') {
-      i = skipToLineEnd(text, i)
-      continue
-    }
-    if (ch === '/' && next === '*') {
-      const endIdx = text.indexOf('*/', i + 2)
-      i = endIdx === -1 ? n : endIdx + 2
-      continue
-    }
-    if (ch === "'" || ch === '"' || ch === '`') {
-      i = skipQuoted(text, i, ch, dialect === 'mysql')
-      continue
-    }
-    if (ch === '$' && dialect === 'postgres') {
-      const m = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(text.slice(i, i + 64))
-      if (m) {
-        const tag = m[0]
-        const endIdx = text.indexOf(tag, i + tag.length)
-        i = endIdx === -1 ? n : endIdx + tag.length
-        continue
-      }
     }
     if (text.startsWith(delimiter, i)) {
       push(i)
@@ -116,63 +94,132 @@ function skipQuoted(text: string, i: number, quote: string, backslashEscapes: bo
   return text.length
 }
 
+// ---------------- 共用的词法扫描：切分、去注释、结构检查都走这一个函数，避免规则不一致 ----------------
+
+type SegmentKind = 'line-comment' | 'block-comment' | 'exec-comment' | 'string' | 'ident'
+
+interface Segment {
+  kind: SegmentKind
+  /** 结束位置（不含） */
+  end: number
+}
+
+const IDENT_CHAR = /[A-Za-z0-9_$]/
+
+function isCommentKind(kind: SegmentKind): boolean {
+  return kind === 'line-comment' || kind === 'block-comment' || kind === 'exec-comment'
+}
+
+/**
+ * 位置 i 处如果开始了注释、字符串或带引号的标识符，返回它的类型和结束位置；否则返回 undefined。
+ * - `--`：MySQL 只在后面跟空白、控制字符或行尾时才是注释（`SELECT 1 --1` 是减负数）；其他方言总是注释。
+ * - `#`：MySQL 的行注释。
+ * - `/* … *\/`：PostgreSQL 支持嵌套；MySQL 的 `/*! … *\/`、`/*M! … *\/` 是会被执行的“可执行注释”，单独标出。
+ * - `'…'`：MySQL 支持反斜杠转义；PostgreSQL 只有 `E'…'`（不区分大小写，且 E 不是更长标识符的一部分）才支持。
+ * - `"…"`：MySQL 是字符串（可反斜杠转义），PostgreSQL / SQLite 是标识符。
+ * - `` `…` ``：MySQL / SQLite 的标识符（PostgreSQL 里反引号是普通运算符字符）；`[…]`：SQLite 的标识符。
+ * - `$tag$ … $tag$`：PostgreSQL 的 dollar 字符串，前一个字符是标识符字符时不算（如 `a$x$` 是一个标识符）。
+ */
+function scanSpecial(text: string, i: number, dialect: SqlDialect): Segment | undefined {
+  const ch = text[i]
+  const next = text[i + 1]
+  if (ch === '-' && next === '-') {
+    const after = text[i + 2]
+    if (dialect !== 'mysql' || after === undefined || /[\s\x00-\x1f]/.test(after)) return { kind: 'line-comment', end: skipToLineEnd(text, i) }
+    return undefined
+  }
+  if (ch === '#' && dialect === 'mysql') return { kind: 'line-comment', end: skipToLineEnd(text, i) }
+  if (ch === '/' && next === '*') {
+    if (dialect === 'mysql' && (text[i + 2] === '!' || (text[i + 2] === 'M' && text[i + 3] === '!'))) {
+      const endIdx = text.indexOf('*/', i + 2)
+      return { kind: 'exec-comment', end: endIdx === -1 ? text.length : endIdx + 2 }
+    }
+    if (dialect === 'postgres') {
+      let depth = 0
+      let j = i
+      while (j < text.length) {
+        if (text[j] === '/' && text[j + 1] === '*') {
+          depth++
+          j += 2
+        } else if (text[j] === '*' && text[j + 1] === '/') {
+          depth--
+          j += 2
+          if (depth === 0) return { kind: 'block-comment', end: j }
+        } else j++
+      }
+      return { kind: 'block-comment', end: text.length }
+    }
+    const endIdx = text.indexOf('*/', i + 2)
+    return { kind: 'block-comment', end: endIdx === -1 ? text.length : endIdx + 2 }
+  }
+  if (ch === "'") {
+    const pgEscape = dialect === 'postgres' && (text[i - 1] === 'E' || text[i - 1] === 'e') && !IDENT_CHAR.test(text[i - 2] ?? '')
+    return { kind: 'string', end: skipQuoted(text, i, "'", dialect === 'mysql' || pgEscape) }
+  }
+  if (ch === '"') return dialect === 'mysql' ? { kind: 'string', end: skipQuoted(text, i, '"', true) } : { kind: 'ident', end: skipQuoted(text, i, '"', false) }
+  if (ch === '`' && dialect !== 'postgres') return { kind: 'ident', end: skipQuoted(text, i, '`', false) }
+  if (ch === '[' && dialect === 'sqlite') {
+    const endIdx = text.indexOf(']', i + 1)
+    return { kind: 'ident', end: endIdx === -1 ? text.length : endIdx + 1 }
+  }
+  if (ch === '$' && dialect === 'postgres' && !IDENT_CHAR.test(text[i - 1] ?? '')) {
+    const m = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(text.slice(i, i + 64))
+    if (m) {
+      const endIdx = text.indexOf(m[0], i + m[0].length)
+      return { kind: 'string', end: endIdx === -1 ? text.length : endIdx + m[0].length }
+    }
+  }
+  return undefined
+}
+
+/** 语句里是否有 MySQL 的可执行注释（`/*! … *\/`、`/*M! … *\/`） */
+function hasExecutableComment(sql: string, dialect: SqlDialect): boolean {
+  if (dialect !== 'mysql') return false
+  for (let i = 0; i < sql.length; ) {
+    const seg = scanSpecial(sql, i, dialect)
+    if (seg?.kind === 'exec-comment') return true
+    i = seg ? seg.end : i + 1
+  }
+  return false
+}
+
 /** 去掉所有注释（保留字符串内容），用于关键字判断 */
 export function stripComments(sql: string, dialect: SqlDialect): string {
   let out = ''
   let i = 0
   while (i < sql.length) {
-    const ch = sql[i]
-    const next = sql[i + 1]
-    if (ch === '-' && next === '-') {
-      i = skipToLineEnd(sql, i)
-      out += ' '
+    const seg = scanSpecial(sql, i, dialect)
+    if (seg) {
+      out += isCommentKind(seg.kind) ? ' ' : sql.slice(i, seg.end)
+      i = seg.end
       continue
     }
-    if (ch === '#' && dialect === 'mysql') {
-      i = skipToLineEnd(sql, i)
-      out += ' '
-      continue
-    }
-    if (ch === '/' && next === '*') {
-      const endIdx = sql.indexOf('*/', i + 2)
-      i = endIdx === -1 ? sql.length : endIdx + 2
-      out += ' '
-      continue
-    }
-    if (ch === "'" || ch === '"' || ch === '`') {
-      const j = skipQuoted(sql, i, ch, dialect === 'mysql')
-      out += sql.slice(i, j)
-      i = j
-      continue
-    }
-    out += ch
+    out += sql[i]
     i++
   }
   return out
 }
 
-/** 把字符串字面量替换为空串，便于在 SQL 结构上做正则判断 */
-function blankStrings(sql: string, dialect: SqlDialect): string {
+/**
+ * 用于正则检查的“结构文本”：注释换成空格，字符串换成 ''，带引号的标识符去掉引号
+ * （这样 "pg_sleep"(1)、`sleep`(1) 这类写法也能被函数黑名单认出来）。
+ */
+function structuralText(sql: string, dialect: SqlDialect): string {
   let out = ''
   let i = 0
   while (i < sql.length) {
-    const ch = sql[i]
-    if (ch === "'" || (ch === '"' && dialect === 'mysql')) {
-      const j = skipQuoted(sql, i, ch, dialect === 'mysql')
-      out += "''"
-      i = j
+    const seg = scanSpecial(sql, i, dialect)
+    if (seg) {
+      if (isCommentKind(seg.kind)) out += ' '
+      else if (seg.kind === 'string') out += "''"
+      else {
+        const q = sql[i] === '[' ? ']' : sql[i]
+        out += sql.slice(i + 1, seg.end - 1).split(q + q).join(q)
+      }
+      i = seg.end
       continue
     }
-    if (ch === '$' && dialect === 'postgres') {
-      const m = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i, i + 64))
-      if (m) {
-        const endIdx = sql.indexOf(m[0], i + m[0].length)
-        i = endIdx === -1 ? sql.length : endIdx + m[0].length
-        out += "''"
-        continue
-      }
-    }
-    out += ch
+    out += sql[i]
     i++
   }
   return out
@@ -196,6 +243,7 @@ const BLOCKED_FUNCTIONS = [
   'pg_terminate_backend',
   'pg_cancel_backend',
   'pg_reload_conf',
+  'set_config',
   'pg_rotate_logfile',
   'pg_promote',
   'pg_switch_wal',
@@ -230,6 +278,137 @@ export interface ReadonlyCheck {
   reason?: string
 }
 
+// ---------------- 结构检查：EXPLAIN 的目标语句、WITH 的主语句与可写 CTE ----------------
+
+interface SqlToken {
+  /** word：未加引号的关键字或标识符（已转大写）；quoted：字符串或带引号的标识符；punct：其他符号 */
+  kind: 'word' | 'quoted' | 'punct'
+  text: string
+  depth: number
+}
+
+/** 把 SQL 切成词法单元：注释跳过，字符串和带引号的标识符作为一个 quoted 单元 */
+function tokenize(sql: string, dialect: SqlDialect): SqlToken[] {
+  const out: SqlToken[] = []
+  let depth = 0
+  let i = 0
+  while (i < sql.length) {
+    const ch = sql[i]
+    if (/\s/.test(ch)) {
+      i++
+      continue
+    }
+    const seg = scanSpecial(sql, i, dialect)
+    if (seg) {
+      if (!isCommentKind(seg.kind)) out.push({ kind: 'quoted', text: sql.slice(i, seg.end), depth })
+      i = seg.end
+      continue
+    }
+    const word = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(sql.slice(i, i + 256))
+    if (word) {
+      out.push({ kind: 'word', text: word[0].toUpperCase(), depth })
+      i += word[0].length
+      continue
+    }
+    const num = /^[0-9][0-9.]*/.exec(sql.slice(i, i + 256))
+    if (num) {
+      out.push({ kind: 'punct', text: num[0], depth })
+      i += num[0].length
+      continue
+    }
+    if (ch === ')') depth = Math.max(0, depth - 1)
+    out.push({ kind: 'punct', text: ch, depth })
+    if (ch === '(') depth++
+    i++
+  }
+  return out
+}
+
+/** 能作为一条语句开头的关键字（用于定位 EXPLAIN 的目标语句和 WITH 的主语句） */
+const STATEMENT_KEYWORDS = new Set([
+  'SELECT', 'WITH', 'VALUES', 'TABLE',
+  'INSERT', 'UPDATE', 'DELETE', 'MERGE', 'REPLACE', 'UPSERT',
+  'CREATE', 'DROP', 'ALTER', 'TRUNCATE', 'RENAME', 'GRANT', 'REVOKE',
+  'CALL', 'DO', 'EXECUTE', 'EXEC', 'COPY', 'LOAD', 'SET', 'LOCK', 'DECLARE'
+])
+/** EXPLAIN / WITH 之后允许的主语句 */
+const READ_STATEMENTS = new Set(['SELECT', 'VALUES', 'TABLE'])
+/** WITH 的主语句只在这些关键字里找：CTE 列表后可能出现 SEARCH … SET / CYCLE … SET 子句，不能把 SET 当成主语句 */
+const WITH_MAIN_KEYWORDS = new Set(['SELECT', 'VALUES', 'TABLE', 'INSERT', 'UPDATE', 'DELETE', 'MERGE', 'REPLACE'])
+
+/**
+ * 写操作关键字：INSERT / UPDATE / DELETE 后面紧跟括号时是函数（如 MySQL 的 INSERT(str, ...)），
+ * 前面是点号时是限定名里的列名；MERGE / REPLACE 只在后面跟 INTO 时才算写操作（它们也可能是普通列名或函数）。
+ */
+function dmlAt(tokens: SqlToken[], i: number): string | undefined {
+  const t = tokens[i]
+  if (t.kind !== 'word') return undefined
+  const prev = tokens[i - 1]
+  const next = tokens[i + 1]
+  if (prev?.kind === 'punct' && prev.text === '.') return undefined
+  // PostgreSQL 允许 AS 后面用关键字作列别名，如 SELECT 1 AS delete
+  if (prev?.kind === 'word' && prev.text === 'AS') return undefined
+  if (next?.kind === 'punct' && next.text === '(') return undefined
+  if (['INSERT', 'UPDATE', 'DELETE'].includes(t.text)) return t.text
+  if (['MERGE', 'REPLACE'].includes(t.text) && next?.kind === 'word' && next.text === 'INTO') return t.text
+  return undefined
+}
+
+/** 从 start 开始、在 depth 层上找第一个语句关键字 */
+function statementKeywordAt(
+  tokens: SqlToken[],
+  start: number,
+  depth: number,
+  keywords: Set<string> = STATEMENT_KEYWORDS
+): { kw: string; index: number } | undefined {
+  for (let i = start; i < tokens.length; i++) {
+    const t = tokens[i]
+    if (t.depth < depth) return undefined
+    if (t.depth === depth && t.kind === 'word' && keywords.has(t.text) && tokens[i - 1]?.text !== '.') {
+      return { kw: t.text, index: i }
+    }
+  }
+  return undefined
+}
+
+/** 检查 EXPLAIN 的目标语句、WITH 的主语句，以及语句中任何位置出现的写操作关键字 */
+function checkStatementStructure(stmt: string, dialect: SqlDialect): ReadonlyCheck {
+  const tokens = tokenize(stmt, dialect)
+  // 兜底：去掉末尾分号后，语句里（字符串、引号标识符、注释之外）不应再有分号；有就说明切分和数据库的理解可能不一致
+  let last = tokens.length - 1
+  while (last >= 0 && tokens[last].text === ';') last--
+  if (tokens.slice(0, last + 1).some((t) => t.kind === 'punct' && t.text === ';')) {
+    return { ok: false, reason: '语句中间出现了分号，一次只能执行一条语句' }
+  }
+  for (let i = 0; i < tokens.length; i++) {
+    const dml = dmlAt(tokens, i)
+    if (dml) return { ok: false, reason: `语句中包含写操作 ${dml}（如 WITH 里的可写 CTE 或 EXPLAIN 的目标语句），不是只读语句` }
+    // PostgreSQL 的 SELECT … INTO 会建表；不论出现在 WITH、EXPLAIN 还是子句里都拒绝（INTO 是保留字，列名必须加引号）
+    const t = tokens[i]
+    if (dialect === 'postgres' && t.kind === 'word' && t.text === 'INTO' && !(tokens[i - 1]?.kind === 'word' && tokens[i - 1].text === 'AS') && tokens[i - 1]?.text !== '.') {
+      return { ok: false, reason: '不允许 SELECT … INTO（会新建表）' }
+    }
+  }
+  let i = tokens.findIndex((t) => t.kind === 'word')
+  // EXPLAIN [ANALYZE] [(选项)] [FORMAT=…] 目标语句：目标必须是只读查询；没有目标语句时（MySQL 的 EXPLAIN 表名）放行
+  while (i >= 0 && tokens[i].text === 'EXPLAIN') {
+    const found = statementKeywordAt(tokens, i + 1, tokens[i].depth)
+    if (!found) return { ok: true }
+    if (found.kw !== 'WITH' && !READ_STATEMENTS.has(found.kw)) {
+      return { ok: false, reason: `EXPLAIN 的目标语句不是只读查询（${found.kw}），EXPLAIN ANALYZE 会真正执行它` }
+    }
+    i = found.index
+  }
+  // WITH … AS (…) 主语句：主语句必须是 SELECT / VALUES / TABLE（括号包起来的查询也算）
+  if (i >= 0 && tokens[i].text === 'WITH') {
+    const found = statementKeywordAt(tokens, i + 1, tokens[i].depth, WITH_MAIN_KEYWORDS)
+    if (found && !READ_STATEMENTS.has(found.kw)) {
+      return { ok: false, reason: `WITH 之后的主语句不是只读查询（${found.kw}）` }
+    }
+  }
+  return { ok: true }
+}
+
 /**
  * 判断一段 SQL 能否作为“只读查询”由 AI 自动执行。
  * 这是第一道防线；执行时还会放在只读事务 / 只读连接里。
@@ -239,16 +418,16 @@ export function checkReadonlySql(sql: string, dialect: SqlDialect): ReadonlyChec
   if (statements.length === 0) return { ok: false, reason: 'SQL 为空' }
   if (statements.length > 1) return { ok: false, reason: '一次只能执行一条语句' }
   const stmt = statements[0].sql
+  if (hasExecutableComment(stmt, dialect)) {
+    return { ok: false, reason: '不允许 MySQL 可执行注释（/*! … */、/*M! … */）：其中的内容会被服务器当作语句执行' }
+  }
   const kw = firstKeyword(stmt, dialect)
   if (!READONLY_KEYWORDS.has(kw)) {
     return { ok: false, reason: `只允许只读语句（SELECT / SHOW / EXPLAIN 等），当前语句以 ${kw || '未知内容'} 开头` }
   }
-  const structural = blankStrings(stripComments(stmt, dialect), dialect).toLowerCase()
+  const structural = structuralText(stmt, dialect).toLowerCase()
   if (/\binto\s+(outfile|dumpfile)\b/.test(structural)) {
     return { ok: false, reason: '不允许写出文件（INTO OUTFILE / DUMPFILE）' }
-  }
-  if (/\binto\s+(temp|temporary|unlogged)?\s*(table\s+)?[a-z_"`]/.test(structural) && kw === 'SELECT' && dialect === 'postgres') {
-    return { ok: false, reason: '不允许 SELECT INTO 建表' }
   }
   for (const fn of BLOCKED_FUNCTIONS) {
     if (new RegExp(`\\b${fn}\\s*\\(`).test(structural)) {
@@ -258,7 +437,8 @@ export function checkReadonlySql(sql: string, dialect: SqlDialect): ReadonlyChec
   if (/\bfor\s+(update|share|no\s+key\s+update|key\s+share)\b|\block\s+in\s+share\s+mode\b/.test(structural)) {
     return { ok: false, reason: '不允许加锁读取（FOR UPDATE / FOR SHARE）' }
   }
-  return { ok: true }
+  // 关键字白名单只看第一个词：WITH 里的可写 CTE、EXPLAIN ANALYZE 写语句都要再看结构
+  return checkStatementStructure(stmt, dialect)
 }
 
 export interface DangerWarning {
@@ -271,7 +451,7 @@ export function findDangerousStatements(sql: string, dialect: SqlDialect): Dange
   const warnings: DangerWarning[] = []
   for (const { sql: stmt } of splitStatements(sql, dialect)) {
     const kw = firstKeyword(stmt, dialect)
-    const structural = blankStrings(stripComments(stmt, dialect), dialect)
+    const structural = structuralText(stmt, dialect)
     const short = stmt.length > 160 ? stmt.slice(0, 160) + '…' : stmt
     if (kw === 'DROP') warnings.push({ sql: short, reason: '删除数据库对象（DROP）' })
     else if (kw === 'TRUNCATE') warnings.push({ sql: short, reason: '清空表数据（TRUNCATE）' })

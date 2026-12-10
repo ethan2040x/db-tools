@@ -12,7 +12,7 @@ import type {
   TableDetail
 } from '@shared/types'
 import { quoteIdent, splitStatements } from '@shared/sql'
-import { SqlDriver, type Session, errorMessage, normalizeRows } from './driver'
+import { SqlDriver, type Session, type SessionOptions, errorMessage, normalizeRows } from './driver'
 
 const MAIN_DB = 'main'
 
@@ -46,13 +46,18 @@ function runStatement(stmt: StatementSync, params: unknown[], rowLimit: number):
 
 class SqliteSession implements Session {
   readonly database = MAIN_DB
-  constructor(private db: DatabaseSync) {}
+  constructor(
+    private db: DatabaseSync,
+    private readonly readonly = false
+  ) {}
 
   async execute(sql: string, rowLimit: number): Promise<StatementResult[]> {
     const results: StatementResult[] = []
     for (const s of splitStatements(sql, 'sqlite')) {
       const started = performance.now()
       try {
+        // 只读会话：每条语句前重新打开 query_only，即使语句检查漏掉、前一条把它关掉，下一条仍是只读
+        if (this.readonly) this.db.exec('PRAGMA query_only = ON')
         const { rs, changes } = runStatement(this.db.prepare(s.sql), [], rowLimit)
         const durationMs = performance.now() - started
         results.push(
@@ -236,8 +241,11 @@ export class SqliteDriver extends SqlDriver {
     return runStatement(stmt, [], maxRows).rs ?? { columns: [], rows: [], truncated: false }
   }
 
-  async openSession(): Promise<Session> {
-    return new SqliteSession(open(this.cfg.filePath!))
+  async openSession(_database?: string, opts?: SessionOptions): Promise<Session> {
+    const db = open(this.cfg.filePath!)
+    // 只读连接：连接级 query_only，任何写入都由 SQLite 本身拒绝（PRAGMA 语句会被上层只读检查拦住，用户关不掉）
+    if (opts?.readonly) db.exec('PRAGMA query_only = ON')
+    return new SqliteSession(db, !!opts?.readonly)
   }
 
   async close(): Promise<void> {

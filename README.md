@@ -6,12 +6,23 @@ AI 驱动的 macOS 数据库管理工具。支持 MySQL、PostgreSQL、SQLite、
 
 **数据库**
 
-- 连接管理：新建、编辑、复制、删除、测试连接。密码用 macOS 钥匙串（`safeStorage`）加密后保存。
+- 连接管理：新建、编辑、复制、删除、测试连接。密码用 macOS 钥匙串（`safeStorage`）加密后保存。环境、颜色、只读是连接上的可选字段，旧版本保存的连接无需迁移即可读取（视为未设置）。
 - 对象树：连接 → 库 →（PostgreSQL 的 schema）→ 表 / 视图，可按表名筛选。右键菜单提供打开、查看结构、新建查询、清空表和删除表。
 - 表数据：分页、点击表头排序、WHERE 筛选、按单元格值筛选。可以直接编辑单元格、新增行、删除行，所有修改在一个事务里提交；任何一条语句影响的行数不是 1，就整体回滚。没有主键的表和视图只读（SQLite 的普通表可通过 rowid 编辑）。
 - 表结构：列、索引、外键和 DDL。
 - SQL 编辑器：按方言高亮，根据表结构自动补全，可执行选中内容、全部或光标所在语句，多结果集分页签展示，支持格式化、查询历史、取消执行、打开和保存 `.sql` 文件。每个查询页使用独立连接，`USE`、事务、临时表等会话状态在页内保持。
 - 安全确认：执行 `DROP`、`TRUNCATE`、`ALTER`，以及不带 WHERE 的 `UPDATE` / `DELETE` 前会弹窗确认。
+- 生产连接保护：连接可以标记环境（开发 / 测试 / 预发 / 生产）、选颜色（未选时按环境给默认色，生产为红色）、设为只读；环境选“生产”时默认勾上只读，可以取消。
+  - 视觉提醒：侧边栏连接行显示环境徽标、颜色条和只读锁；属于该连接的标签页顶部有同色细条；生产连接的查询页和表数据页工具栏显示醒目的“生产”徽标（只读时为“生产 · 只读”）。
+  - 只读连接：在主进程拦截，界面上的禁用只是辅助。第一层是语句检查：执行前把编辑器内容逐条切开，用各数据库的只读检查（与 AI 只读查询相同的 `checkReadonly`，见下文“AI 的安全边界”）逐条判断，只要有一条不是只读语句就整体拒绝、一条都不执行。第二层是数据库级只读会话，查询页的会话在每条语句执行前都会重新设为只读：
+    - SQLite：每条语句前重开 `PRAGMA query_only`。
+    - MySQL：每条语句前重设 `SET SESSION TRANSACTION READ ONLY`，再放进 `START TRANSACTION READ ONLY … ROLLBACK`。
+    - PostgreSQL：会话设 `default_transaction_read_only = on`，每条语句放进 `BEGIN READ ONLY … ROLLBACK`，并用扩展查询协议（一个字符串只能有一条语句）。
+
+    这样即使某条写语句漏过了语句检查，它通常也会被数据库拒绝；前一条语句里夹带的 `COMMIT`、`BEGIN READ WRITE`、`SET …` 也带不到下一条。但这层保护只覆盖“写表”这类数据库在只读事务里禁止的操作：MySQL 的会话变量（如 `SET @x`）、PostgreSQL 的 `SET` 等不受只读事务限制，`INTO OUTFILE` 这类写文件的操作也不归它管，所以它不是万无一失的。语句检查按 MySQL 默认的字符串规则解析：服务器全局开启了 `NO_BACKSLASH_ESCAPES` 或 `ANSI_QUOTES` 时，检查结果可能与服务器的理解不一致。服务器不支持会话级只读时（例如以 MySQL 类型保存的 TiDB、StarRocks），只读连接的查询页会直接报错。Doris / SelectDB 没有只读事务，Elasticsearch、Redis 没有对应机制，这几种只靠第一层语句检查。
+  - 表格编辑提交、清空表、删除表直接拒绝，表数据页不可编辑，对象树右键的清空 / 删除置灰。表数据页的 WHERE 筛选在只读连接上也要先过只读检查；PostgreSQL 的表数据查询对所有连接都用扩展协议，筛选框里塞不进第二条语句。Elasticsearch 的筛选条件只作为 `_search` 的 `query_string`，Redis 的只作为 `SCAN` 的匹配模式，都不会变成写操作。AI 面板的“执行”按钮同样会被拦住。注意只读检查只放行 SELECT / SHOW / EXPLAIN 等语句，`USE`、`SET`、`BEGIN` 这类会话语句在只读连接上也会被拒绝。
+  - 非只读的生产连接：危险语句确认框的文案会带上“生产环境”和连接名；凡是不是只读的语句，执行前都要再确认一次；表格编辑提交前也会确认。
+  - **只读是应用层保护，不能替代数据库账号权限**：它只拦本应用里的操作，挡不住其他客户端；Doris / SelectDB、Elasticsearch、Redis 只有语句检查一层。生产库请同时给连接配置只读账号。
 - 结果导出：CSV（带 BOM，Excel 能正确识别中文）、JSON，也可以复制为 TSV。
 
 **各数据库的差异**
@@ -82,7 +93,17 @@ npm run dist         # 生成 .dmg
 
 AI 只能读，不能写。写操作只会以 SQL 代码块的形式给出，由你在编辑器里确认后执行（危险语句仍会二次确认）。`run_readonly_query` 有多层防护：
 
-1. **语句检查**（`src/shared/sql.ts` 中的 `checkReadonlySql`）：只允许一条语句；首个关键字限于 SELECT / WITH / SHOW / DESCRIBE / EXPLAIN / VALUES / TABLE；拒绝 `INTO OUTFILE`、PostgreSQL 的 `SELECT INTO`、`FOR UPDATE`，以及 `pg_terminate_backend`、`SLEEP`、`load_extension` 等有副作用的函数。
+1. **语句检查**（`src/shared/sql.ts` 中的 `checkReadonlySql`）：只允许一条语句；首个关键字限于 SELECT / WITH / SHOW / DESCRIBE / EXPLAIN / VALUES / TABLE；拒绝 `INTO OUTFILE`、PostgreSQL 的 `SELECT INTO`、`FOR UPDATE`，以及 `pg_terminate_backend`、`SLEEP`、`load_extension` 等有副作用的函数。此外还检查语句结构（跳过字符串、带引号的标识符和注释）：
+   - `EXPLAIN` / `EXPLAIN ANALYZE` 的目标语句必须是只读查询；`WITH` 之后的主语句必须是 SELECT / VALUES / TABLE，CTE 里也不能出现 INSERT / UPDATE / DELETE / MERGE（PostgreSQL 的可写 CTE）。
+   - PostgreSQL 的 `… INTO 表` 不论出现在哪里都拒绝；`set_config` 也在禁用函数里；用带引号的名字调用禁用函数（如 `"pg_sleep"(1)`）同样会被认出来。
+   - 语句中间（字符串和注释之外）再出现分号就拒绝。
+   - MySQL 的可执行注释 `/*! … */`、`/*M! … */` 一律拒绝；优化器提示 `/*+ … */` 照常放行。
+
+   切分语句、去掉注释和结构检查共用一套词法规则：
+   - PostgreSQL 的 `$tag$` 只在不紧跟标识符字符时才算引号；`E'…'` 支持反斜杠转义；块注释可以嵌套。
+   - MySQL 的 `--` 只在后面跟空白、控制字符或位于行尾时才算注释。
+
+   这条规则偏保守：未加引号、又恰好叫 insert / update / delete 的列名会被误拒（PostgreSQL 里这几个是非保留字，可以不加引号，也受影响），给列名加上引号即可。
 2. **只读执行环境**：MySQL 用 `START TRANSACTION READ ONLY` 并在结束后 ROLLBACK；PostgreSQL 用 `BEGIN READ ONLY` 加扩展查询协议（一个字符串里只能有一条语句），并设 30 秒 `statement_timeout`；SQLite 使用独立的只读连接并开启 `query_only`。
 3. 可在设置中开启“执行只读查询前先征求我的同意”，开启后每条查询都需要点“允许执行”。
 
@@ -120,6 +141,7 @@ npm run typecheck
 - 驱动集成测试使用 `docker compose` 启动的示例库（已在 MySQL 8.4、PostgreSQL 17、Doris 4.1.5、Elasticsearch 9.5.7 上验证）；哪个库没启动就跳过哪组用例。
 - `node e2e/smoke-extra.mjs` 测 Doris 和 Elasticsearch 的界面流程，会按当前在线的服务选择测试内容。
 - `node e2e/smoke-redis.mjs` 测 Redis 的界面流程（需要 `docker compose up -d redis`，只使用并会清空 db15）；`tests/redis.test.ts` 的集成用例同样只用 db15。
+- `node e2e/smoke-safety.mjs` 测生产连接保护（不依赖 docker）：生产 + 只读 SQLite 连接的徽标与色条、`DELETE` 被拒、表数据不可编辑，以及非只读生产连接上的写语句确认。
 - AI 测试使用本地模拟的 Messages API（SSE），不消耗真实额度。它覆盖：工具调用、写操作拦截、参数校验、用户确认与拒绝、中途停止、拒答、401、代理转发、无凭据。
 
 ## Agent 接入

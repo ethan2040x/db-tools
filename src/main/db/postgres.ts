@@ -11,7 +11,7 @@ import type {
   TableDetail
 } from '@shared/types'
 import { quoteIdent, splitStatements } from '@shared/sql'
-import { SqlDriver, type Session, errorMessage, normalizeRows } from './driver'
+import { SqlDriver, type Session, type SessionOptions, errorMessage, normalizeRows } from './driver'
 
 const READONLY_TIMEOUT_MS = 30_000
 
@@ -65,11 +65,17 @@ async function toResultSet(res: ArrayQueryResult, limit: number, types: TypeName
   return { columns: res.fields.map((f, i) => ({ name: f.name, type: typeNames[i] })), rows, truncated }
 }
 
+/** 只读连接：会话默认只读事务，之后的每条语句（含自动提交）写入都会被 PostgreSQL 拒绝 */
+async function makeReadonly(client: pg.Client): Promise<void> {
+  await client.query('SET default_transaction_read_only = on')
+}
+
 class PgSession implements Session {
   constructor(
     private client: pg.Client,
     private readonly driver: PostgresDriver,
-    public database: string | undefined
+    public database: string | undefined,
+    private readonly readonly = false
   ) {}
 
   async execute(sql: string, rowLimit: number): Promise<StatementResult[]> {
@@ -78,7 +84,15 @@ class PgSession implements Session {
     for (const stmt of splitStatements(sql, 'postgres')) {
       const started = performance.now()
       try {
-        const res = await arrayQuery(this.client, stmt.sql)
+        // 只读会话：每条语句单独放进 BEGIN READ ONLY … ROLLBACK，并且一律用扩展协议（一个字符串只能有一条语句）。
+        // 这样即使语句检查漏掉，夹带的 COMMIT / BEGIN READ WRITE / SET … 也会随 ROLLBACK 失效，下一条语句仍在只读事务里。
+        if (this.readonly) await this.client.query('BEGIN READ ONLY')
+        let res: ArrayQueryResult
+        try {
+          res = await arrayQuery(this.client, stmt.sql, this.readonly)
+        } finally {
+          if (this.readonly) await this.client.query('ROLLBACK').catch(() => undefined)
+        }
         const durationMs = performance.now() - started
         if (res.fields && res.fields.length > 0) {
           results.push({ sql: stmt.sql, kind: 'rows', resultSet: await toResultSet(res, rowLimit, types), durationMs })
@@ -102,6 +116,14 @@ class PgSession implements Session {
     if (db === this.database) return
     const next = this.driver.newClient(db)
     await next.connect()
+    if (this.readonly) {
+      try {
+        await makeReadonly(next)
+      } catch (e) {
+        await next.end().catch(() => undefined)
+        throw e
+      }
+    }
     await this.client.end().catch(() => undefined)
     this.client = next
     this.database = db
@@ -361,12 +383,13 @@ export class PostgresDriver extends SqlDriver {
   }
 
   async selectRows(database: string, sql: string, params: unknown[]): Promise<ResultSet> {
-    const res = (await this.pool(database).query({ text: sql, values: params, rowMode: 'array' })) as unknown as ArrayQueryResult
+    // 扩展协议：表数据页的筛选条件里塞不进第二条语句（values 为空数组时 pg 默认走简单协议）
+    const res = (await this.pool(database).query({ text: sql, values: params, rowMode: 'array', queryMode: 'extended' } as pg.QueryArrayConfig)) as unknown as ArrayQueryResult
     return toResultSet(res, Number.MAX_SAFE_INTEGER, this.typeNames(database))
   }
 
   async countRows(database: string, sql: string): Promise<number> {
-    const res = await arrayQuery(this.pool(database), sql)
+    const res = await arrayQuery(this.pool(database), sql, true)
     return Number(res.rows[0]?.[0] ?? 0)
   }
 
@@ -412,11 +435,19 @@ export class PostgresDriver extends SqlDriver {
     }
   }
 
-  async openSession(database?: string): Promise<Session> {
+  async openSession(database?: string, opts?: SessionOptions): Promise<Session> {
     const db = database || this.defaultDb
     const client = this.newClient(db)
     await client.connect()
-    return new PgSession(client, this, db)
+    if (opts?.readonly) {
+      try {
+        await makeReadonly(client)
+      } catch (e) {
+        await client.end().catch(() => undefined)
+        throw e
+      }
+    }
+    return new PgSession(client, this, db, !!opts?.readonly)
   }
 
   async close(): Promise<void> {

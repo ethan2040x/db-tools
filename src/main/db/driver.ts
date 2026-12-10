@@ -41,9 +41,18 @@ export interface Driver {
   checkReadonly(text: string): ReadonlyCheck
   /** AI 用：在只读环境中执行一条查询 */
   runReadonly(database: string, text: string, maxRows: number): Promise<ResultSet>
-  openSession(database?: string): Promise<Session>
+  /**
+   * 打开查询会话。readonly 为 true 时在数据库层面把会话设为只读（只读连接的第二层保护）：
+   * SQLite 用 PRAGMA query_only，MySQL 用 SET SESSION TRANSACTION READ ONLY，PostgreSQL 用 default_transaction_read_only；
+   * Doris / SelectDB 没有只读事务，Elasticsearch / Redis 没有对应机制，这几种只靠语句检查。
+   */
+  openSession(database?: string, opts?: SessionOptions): Promise<Session>
   defaultDatabase(): string | undefined
   close(): Promise<void>
+}
+
+export interface SessionOptions {
+  readonly?: boolean
 }
 
 // ---------------- 值归一化 ----------------
@@ -166,7 +175,7 @@ export abstract class SqlDriver implements Driver {
   abstract describeTable(database: string, schema: string | undefined, table: string): Promise<TableDetail>
   abstract schemaSnapshot(database: string): Promise<SchemaSnapshot>
   abstract runReadonly(database: string, text: string, maxRows: number): Promise<ResultSet>
-  abstract openSession(database?: string): Promise<Session>
+  abstract openSession(database?: string, opts?: SessionOptions): Promise<Session>
   abstract defaultDatabase(): string | undefined
   abstract close(): Promise<void>
   /** 运行一条已生成好的 SELECT（表数据浏览） */

@@ -33,11 +33,10 @@
 
 ## 共享闸门
 
-多张卡都会改动的文件，改动时保持只追加、不重排：
+- `src/main/store.ts` 中已保存数据的格式（connections.json / settings.json）：只能做向后兼容的新增字段
+- `package.json` / `package-lock.json`（依赖变更）
 
-- `src/shared/types.ts`、`src/shared/api.ts`、`src/preload/index.ts`、`src/main/ipc.ts`
-- `src/main/store.ts`（已保存数据的格式：只能做向后兼容的新增字段）
-- `package.json` / `package-lock.json`
+以下文件多张卡都会改，但不算闸门，改动时只追加、不重排即可：`src/shared/types.ts`、`src/shared/api.ts`、`src/preload/index.ts`、`src/main/ipc.ts`。
 
 ## 验证
 

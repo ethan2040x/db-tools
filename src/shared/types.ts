@@ -62,6 +62,39 @@ export function isSingleDatabase(type: DbType): boolean {
 /** 单库类型使用的固定库名 */
 export const SINGLE_DB_NAME: Partial<Record<DbType, string>> = { sqlite: 'main', elasticsearch: '_cluster' }
 
+// ---------------- 连接的环境标记（生产连接保护） ----------------
+
+export type ConnectionEnv = 'dev' | 'test' | 'staging' | 'prod'
+
+export const CONNECTION_ENVS: ConnectionEnv[] = ['dev', 'test', 'staging', 'prod']
+
+export const ENV_LABEL: Record<ConnectionEnv, string> = { dev: '开发', test: '测试', staging: '预发', prod: '生产' }
+
+/** 连接颜色的预设色板 */
+export const CONNECTION_COLORS: { value: string; label: string }[] = [
+  { value: '#e5484d', label: '红' },
+  { value: '#f76b15', label: '橙' },
+  { value: '#e0a800', label: '黄' },
+  { value: '#30a46c', label: '绿' },
+  { value: '#0a84ff', label: '蓝' },
+  { value: '#8e4ec6', label: '紫' },
+  { value: '#8b8d98', label: '灰' }
+]
+
+/** 未选颜色时按环境给的默认色；生产为红色 */
+export const ENV_DEFAULT_COLOR: Record<ConnectionEnv, string> = {
+  dev: '#30a46c',
+  test: '#0a84ff',
+  staging: '#f76b15',
+  prod: '#e5484d'
+}
+
+/** 连接的显示颜色：用户选的颜色优先，其次按环境的默认色；都没有时返回 undefined */
+export function connectionColor(c: { env?: ConnectionEnv; color?: string } | undefined): string | undefined {
+  if (!c) return undefined
+  return c.color || (c.env ? ENV_DEFAULT_COLOR[c.env] : undefined)
+}
+
 /** 保存/编辑连接时使用。password 为 undefined 表示“不修改已保存的密码”。 */
 export interface ConnectionInput {
   id?: string
@@ -76,6 +109,12 @@ export interface ConnectionInput {
   ssl?: boolean
   /** Elasticsearch：用户名密码（basic）或 API Key（密码字段存放 Key） */
   authMode?: 'basic' | 'apikey'
+  /** 环境标记；旧数据没有该字段，视为未设置 */
+  env?: ConnectionEnv
+  /** 连接颜色（预设色之一）；未设置时按环境给默认色 */
+  color?: string
+  /** 只读连接：主进程拒绝一切写操作 */
+  readonly?: boolean
 }
 
 /** 发给渲染进程的连接信息（不含密码）。 */
@@ -90,6 +129,9 @@ export interface ConnectionInfo {
   filePath?: string
   ssl?: boolean
   authMode?: 'basic' | 'apikey'
+  env?: ConnectionEnv
+  color?: string
+  readonly?: boolean
   hasPassword: boolean
 }
 

@@ -26,12 +26,14 @@ import { DB_TYPE_LABEL, isSingleDatabase, sqlDialect } from '@shared/types'
 import { findDangerousStatements, firstKeyword, statementAt } from '@shared/sql'
 import { esRequestAt, findDangerousEs, formatEsConsole, splitEsRequests } from '@shared/es'
 import { findDangerousRedis, formatRedis, redisChangesKeyspace, redisCommandAt } from '@shared/redis'
+import { findWriteStatements, shortStatement } from '@shared/readonly'
 import { api } from '../lib/api'
 import { commands, errMsg, formatDuration, toCsv, toJson, toTsv, toast, uid } from '../lib/util'
 import { registerContext, useApp, type Tab } from '../store'
 import { useChat } from '../chat'
 import { SqlEditor } from '../components/SqlEditor'
 import { DataGrid } from '../components/DataGrid'
+import { ProdBadge } from '../components/EnvBadge'
 
 const FORMATTER_LANG: Record<SqlDialect, 'mysql' | 'postgresql' | 'sqlite'> = {
   mysql: 'mysql',
@@ -170,15 +172,31 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
         else if (!sel.empty) text = view.state.sliceDoc(sel.from, sel.to)
       }
       if (!text.trim()) return
-      const warnings = isEs ? findDangerousEs(text) : isRedis ? findDangerousRedis(text) : findDangerousStatements(text, dialect)
-      if (warnings.length > 0) {
-        const ok = await api.ui.confirm({
-          message: '即将执行可能有风险的语句，确定继续吗？',
-          detail: warnings.map((w) => `• ${w.reason}\n  ${w.sql}`).join('\n\n'),
-          okLabel: '仍要执行',
-          danger: true
-        })
-        if (!ok) return
+      const c = useApp.getState().connections.find((x) => x.id === t.connectionId)
+      // 只读连接：写语句由主进程整体拒绝，这里不再弹确认框
+      if (!c?.readonly) {
+        const warnings = isEs ? findDangerousEs(text) : isRedis ? findDangerousRedis(text) : findDangerousStatements(text, dialect)
+        const isProd = c?.env === 'prod'
+        // 生产连接：凡是会修改数据的语句（非只读）都要确认一次
+        if (isProd) {
+          const listed = new Set(warnings.map((w) => w.sql))
+          for (const w of findWriteStatements(type, text)) {
+            // ES 的危险提示只写方法和路径，这里同样只取第一行，便于去重
+            const short = isEs ? w.sql.split('\n')[0].trim().replace(/\s+/g, ' ') : shortStatement(w.sql)
+            if (!listed.has(short)) warnings.push({ sql: short, reason: '会修改数据（不是只读语句）' })
+          }
+        }
+        if (warnings.length > 0) {
+          const ok = await api.ui.confirm({
+            message: isProd
+              ? `即将在生产环境「${c!.name}」上执行${warnings.length > 1 ? ` ${warnings.length} 条` : ''}可能修改数据的语句，确定继续吗？`
+              : '即将执行可能有风险的语句，确定继续吗？',
+            detail: (isProd ? `连接：${c!.name}（生产环境）\n\n` : '') + warnings.map((w) => `• ${w.reason}\n  ${w.sql}`).join('\n\n'),
+            okLabel: '仍要执行',
+            danger: true
+          })
+          if (!ok) return
+        }
       }
       if (!(await connect(t.connectionId))) return
       setRunning(true)
@@ -211,7 +229,7 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
         setRunning(false)
       }
     },
-    [dialect, isEs, isRedis, connect, updateTab, loadSchema]
+    [dialect, type, isEs, isRedis, connect, updateTab, loadSchema]
   )
 
   useEffect(() => {
@@ -499,6 +517,7 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
             ))}
           </select>
         )}
+        <ProdBadge conn={conn} />
         <span className="sep" />
         {running ? (
           <button className="btn" onClick={() => void stop()} title="停止 (⌘.)">

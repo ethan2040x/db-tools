@@ -2,6 +2,7 @@ import { useEffect, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { FileCode2, PanelLeft, Plus, Settings, Sparkles, Table2, TableProperties, X, Database, Wand2, MessageSquareText } from 'lucide-react'
 import { api } from './lib/api'
 import { commands, errMsg, onToasts, toast, type Toast } from './lib/util'
+import { ENV_LABEL, connectionColor } from '@shared/types'
 import { useApp, type Tab } from './store'
 import { useChat } from './chat'
 import { Sidebar } from './components/Sidebar'
@@ -43,30 +44,37 @@ function TabBar() {
   const setActive = useApp((s) => s.setActive)
   const closeTab = useApp((s) => s.closeTab)
   const openQuery = useApp((s) => s.openQuery)
+  const connections = useApp((s) => s.connections)
   return (
     <div className="tabbar">
-      {tabs.map((t) => (
-        <div
-          key={t.id}
-          className={`tab ${t.id === activeTabId ? 'active' : ''}`}
-          onMouseDown={(e) => e.button === 0 && setActive(t.id)}
-          onAuxClick={(e) => e.button === 1 && void closeTab(t.id)}
-          title={[t.title, t.database, t.filePath].filter(Boolean).join(' · ')}
-        >
-          <TabIcon tab={t} />
-          <span className="tab-title">{t.title}</span>
-          <span
-            className="close"
-            onMouseDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation()
-              void closeTab(t.id)
-            }}
+      {tabs.map((t) => {
+        const conn = connections.find((c) => c.id === t.connectionId)
+        const color = connectionColor(conn)
+        return (
+          <div
+            key={t.id}
+            className={`tab ${t.id === activeTabId ? 'active' : ''}`}
+            onMouseDown={(e) => e.button === 0 && setActive(t.id)}
+            onAuxClick={(e) => e.button === 1 && void closeTab(t.id)}
+            title={[t.title, conn?.name, conn?.env ? ENV_LABEL[conn.env] : undefined, t.database, t.filePath].filter(Boolean).join(' · ')}
           >
-            <X size={12} />
-          </span>
-        </div>
-      ))}
+            {/* 连接颜色：标签页顶部的细色条 */}
+            {color && <span className="tab-color" style={{ background: color }} />}
+            <TabIcon tab={t} />
+            <span className="tab-title">{t.title}</span>
+            <span
+              className="close"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation()
+                void closeTab(t.id)
+              }}
+            >
+              <X size={12} />
+            </span>
+          </div>
+        )
+      })}
       <button className="icon-btn" style={{ alignSelf: 'center', marginLeft: 4 }} title="新建查询 (⌘T)" onClick={() => openQuery()}>
         <Plus size={15} />
       </button>

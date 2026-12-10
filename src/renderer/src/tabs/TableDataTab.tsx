@@ -8,6 +8,7 @@ import { errMsg, formatDuration, toTsv, toast } from '../lib/util'
 import { useApp, type Tab } from '../store'
 import { useChat } from '../chat'
 import { DataGrid } from '../components/DataGrid'
+import { ProdBadge } from '../components/EnvBadge'
 
 interface Pending {
   /** 原始行索引 → 修改过的列 */
@@ -25,7 +26,8 @@ export function TableDataTab({ tab }: { tab: Tab }) {
   const connect = useApp((s) => s.connect)
   const sendChat = useChat((s) => s.send)
   const pageSize = settings?.pageSize ?? 200
-  const type = connections.find((c) => c.id === tab.connectionId)?.type ?? 'mysql'
+  const conn = connections.find((c) => c.id === tab.connectionId)
+  const type = conn?.type ?? 'mysql'
   const isEs = type === 'elasticsearch'
   const isRedis = type === 'redis'
   const dialect = sqlDialect(type) ?? 'mysql'
@@ -165,7 +167,16 @@ export function TableDataTab({ tab }: { tab: Tab }) {
       })
       changes.push({ type: 'insert', values })
     }
-    if (pending.deleted.size > 0) {
+    if (conn?.env === 'prod') {
+      // 生产连接：提交任何修改前都确认一次（删除行的提示合并在这里）
+      const ok = await api.ui.confirm({
+        message: `即将在生产环境「${conn.name}」上提交 ${changes.length} 处修改，确定继续吗？`,
+        detail: `表：${ref.table}\n${pending.deleted.size > 0 ? `其中删除 ${pending.deleted.size} 行，删除后无法恢复。` : '提交后会直接写入生产库。'}`,
+        okLabel: '仍要提交',
+        danger: true
+      })
+      if (!ok) return
+    } else if (pending.deleted.size > 0) {
       const ok = await api.ui.confirm({
         message: `确定删除 ${pending.deleted.size} 行数据吗？`,
         detail: '删除后无法恢复。',
@@ -306,6 +317,7 @@ export function TableDataTab({ tab }: { tab: Tab }) {
         <button className="btn ai" onClick={askAiFilter} title="用自然语言描述筛选条件，或让 AI 分析这张表">
           <Sparkles size={13} /> {whereInput.trim() ? 'AI 写条件' : 'AI 分析'}
         </button>
+        <ProdBadge conn={conn} />
       </div>
       {data && !editable && data.readonlyReason && (
         <div className="banner">
