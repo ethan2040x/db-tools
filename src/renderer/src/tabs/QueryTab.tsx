@@ -19,9 +19,10 @@ import {
   BookOpen,
   Gauge,
   Braces,
+  Star,
   Table2
 } from 'lucide-react'
-import type { DbType, HistoryEntry, SchemaSnapshot, SqlDialect, StatementResult } from '@shared/types'
+import type { DbType, SchemaSnapshot, SqlDialect, StatementResult } from '@shared/types'
 import { DB_TYPE_LABEL, isSingleDatabase, sqlDialect } from '@shared/types'
 import { findDangerousStatements, firstKeyword, statementAt } from '@shared/sql'
 import { esRequestAt, findDangerousEs, formatEsConsole, splitEsRequests } from '@shared/es'
@@ -34,6 +35,7 @@ import { useChat } from '../chat'
 import { SqlEditor } from '../components/SqlEditor'
 import { DataGrid } from '../components/DataGrid'
 import { ProdBadge } from '../components/EnvBadge'
+import { QueryLibrary, SnippetDialog, newSnippetDraft, type SnippetDraft } from '../components/QueryLibrary'
 
 const FORMATTER_LANG: Record<SqlDialect, 'mysql' | 'postgresql' | 'sqlite'> = {
   mysql: 'mysql',
@@ -82,7 +84,8 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
   const [lastError, setLastError] = useState<string | undefined>()
   const [inline, setInline] = useState<InlineState>(INLINE_CLOSED)
   const [historyOpen, setHistoryOpen] = useState(false)
-  const [history, setHistory] = useState<HistoryEntry[]>([])
+  const [snippetDraft, setSnippetDraft] = useState<SnippetDraft | null>(null)
+  const [snippetsKey, setSnippetsKey] = useState(0)
   const [editorHeight, setEditorHeight] = useState<number | null>(null)
   const [dirty, setDirty] = useState(false)
   const [showJson, setShowJson] = useState(false)
@@ -90,6 +93,7 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
   const viewRef = useRef<EditorView | null>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const inlineInputRef = useRef<HTMLInputElement>(null)
+  const libToggleRef = useRef<HTMLButtonElement>(null)
   const latest = useRef({ sql, lastError, tab })
   latest.current = { sql, lastError, tab }
 
@@ -456,10 +460,14 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
     window.addEventListener('mouseup', up)
   }
 
-  const openHistory = async () => {
-    if (historyOpen) return setHistoryOpen(false)
-    setHistory(await api.history.list(tab.connectionId))
-    setHistoryOpen(true)
+  /** 把编辑器里的选区（没有选区则为全部内容）存为收藏 */
+  const addSnippet = () => {
+    const text = selectedText() || (viewRef.current?.state.doc.toString() ?? sql)
+    if (!text.trim()) {
+      toast(tx('编辑器里还没有 SQL'), 'error')
+      return
+    }
+    setSnippetDraft(newSnippetDraft(text, tab.connectionId, tab.database))
   }
 
   const rowResults = useMemo(
@@ -535,31 +543,38 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
           <AlignLeft size={15} />
         </button>
         <div style={{ position: 'relative' }}>
-          <button className={`icon-btn ${historyOpen ? 'active' : ''}`} onClick={() => void openHistory()} title="查询历史">
+          <button ref={libToggleRef} className={`icon-btn lib-toggle ${historyOpen ? 'active' : ''}`} onClick={() => setHistoryOpen((v) => !v)} title="查询历史与收藏">
             <History size={15} />
           </button>
           {historyOpen && (
-            <div className="dropdown" style={{ top: 30, left: 0 }} onMouseLeave={() => setHistoryOpen(false)}>
-              {history.length === 0 && <div className="dropdown-item muted">暂无历史</div>}
-              {history.map((h) => (
-                <div
-                  key={h.id}
-                  className="dropdown-item"
-                  title={h.sql}
-                  onClick={() => {
-                    insertSql(h.sql)
-                    setHistoryOpen(false)
-                  }}
-                >
-                  <span className="meta">
-                    {h.ok ? '✓' : '✗'} {new Date(h.at).toLocaleString()} · {h.database ?? ''}
-                  </span>
-                  {h.sql.replace(/\s+/g, ' ')}
-                </div>
-              ))}
-            </div>
+            <QueryLibrary
+              anchor={libToggleRef.current}
+              connectionId={tab.connectionId}
+              reloadKey={snippetsKey}
+              onClose={() => setHistoryOpen(false)}
+              onInsert={(text) => {
+                insertSql(text)
+                setHistoryOpen(false)
+              }}
+              onOpenNew={(s) => {
+                setHistoryOpen(false)
+                // 原连接已删除时用当前连接打开
+                const bound = s.connectionId && connections.some((c) => c.id === s.connectionId)
+                useApp.getState().openQuery({
+                  connectionId: bound ? s.connectionId : tab.connectionId,
+                  database: bound ? s.database : tab.database,
+                  sql: s.sql,
+                  title: s.name
+                })
+              }}
+              onFavorite={(h) => setSnippetDraft(newSnippetDraft(h.sql, h.connectionId, h.database))}
+              onEdit={(s) => setSnippetDraft({ id: s.id, name: s.name, sql: s.sql, tags: s.tags, connectionId: s.connectionId, database: s.database })}
+            />
           )}
         </div>
+        <button className="btn ghost" onClick={addSnippet} title={tx('把选中内容或全部 SQL 加入收藏')}>
+          <Star size={13} /> 收藏
+        </button>
         <span className="sep" />
         <button className="btn ai" onClick={openInline} title={tx('用自然语言生成或改写 SQL (⌘K)')}>
           <Sparkles size={13} /> {tx('AI 写 SQL')}
@@ -764,6 +779,16 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
           </div>
         </div>
       </div>
+      {snippetDraft && (
+        <SnippetDialog
+          draft={snippetDraft}
+          onClose={() => setSnippetDraft(null)}
+          onSaved={() => {
+            setSnippetDraft(null)
+            setSnippetsKey((k) => k + 1)
+          }}
+        />
+      )}
     </>
   )
 }

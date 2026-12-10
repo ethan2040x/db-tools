@@ -12,12 +12,15 @@ import type {
   HistoryEntry,
   SettingsPublic,
   SettingsUpdate,
+  Snippet,
+  SnippetInput,
   SshConfig,
   SshInput,
   TableAnnotation,
   ThemeSetting
 } from '@shared/types'
 import { normalizeAnnotation } from '@shared/annotations'
+import { checkSnippetName, checkSnippetSql, checkSnippetTags, normalizeStoredSnippet } from '@shared/snippets'
 
 /** 加解密适配器：生产环境用 Electron safeStorage（macOS 钥匙串），测试中可替换 */
 export interface SecretCodec {
@@ -108,6 +111,7 @@ export class AppStore implements HostKeyStore {
   private history: HistoryEntry[]
   private knownHosts: Record<string, KnownHostRecord>
   private annotations: StoredAnnotations
+  private snippets: Snippet[]
 
   constructor(
     private readonly dir: string,
@@ -125,29 +129,37 @@ export class AppStore implements HostKeyStore {
     this.history = this.read<HistoryEntry[]>('history.json', [])
     this.knownHosts = this.read<Record<string, KnownHostRecord>>('known_hosts.json', {})
     this.annotations = this.readAnnotations()
+    this.snippets = this.readSnippets()
   }
 
   /**
-   * 读 annotations.json：解析失败时先把原文件改名备份（annotations.json.corrupt-<时间戳>）再从空开始，
-   * 不静默覆盖用户写的内容；读入后逐条规范化，结构不对的条目丢弃。
+   * 读用户手写数据的 JSON 文件：解析失败或顶层结构不对（check 返回 false）时，先把原文件改名备份
+   * （<文件名>.corrupt-<时间戳>）再从空开始，不静默覆盖用户写的内容。文件不存在或已备份时返回 undefined。
    */
-  private readAnnotations(): StoredAnnotations {
-    const p = join(this.dir, 'annotations.json')
-    if (!existsSync(p)) return {}
+  private readGuarded(file: string, check: (data: unknown) => boolean): unknown {
+    const p = join(this.dir, file)
+    if (!existsSync(p)) return undefined
     let data: unknown
     try {
       data = JSON.parse(readFileSync(p, 'utf8'))
     } catch {
       data = undefined
     }
-    if (!isPlainObject(data)) {
+    if (data === undefined || !check(data)) {
       try {
         renameSync(p, `${p}.corrupt-${Date.now()}`)
       } catch {
         // 备份失败也不影响启动；之后保存时会覆盖
       }
-      return {}
+      return undefined
     }
+    return data
+  }
+
+  /** 读 annotations.json：损坏时备份后从空开始；读入后逐条规范化，结构不对的条目丢弃 */
+  private readAnnotations(): StoredAnnotations {
+    const data = this.readGuarded('annotations.json', isPlainObject)
+    if (!isPlainObject(data)) return {}
     const out: StoredAnnotations = {}
     for (const [connId, byDb] of Object.entries(data)) {
       if (!isPlainObject(byDb)) continue
@@ -157,6 +169,22 @@ export class AppStore implements HostKeyStore {
           const ann = normalizeAnnotation(raw)
           if (ann && key) ((out[connId] ??= {})[db] ??= {})[key] = ann
         }
+      }
+    }
+    return out
+  }
+
+  /** 读 snippets.json：损坏时备份后从空开始；结构不对的条目和重复 id 丢弃 */
+  private readSnippets(): Snippet[] {
+    const data = this.readGuarded('snippets.json', Array.isArray)
+    if (!Array.isArray(data)) return []
+    const out: Snippet[] = []
+    const ids = new Set<string>()
+    for (const raw of data) {
+      const s = normalizeStoredSnippet(raw)
+      if (s && !ids.has(s.id)) {
+        ids.add(s.id)
+        out.push(s)
       }
     }
     return out
@@ -307,6 +335,57 @@ export class AppStore implements HostKeyStore {
     return ann ? structuredClone(ann) : null
   }
 
+  // ---------- SQL 收藏夹 ----------
+
+  /** 全部收藏（副本），最近修改的在前。删除连接不影响收藏 */
+  listSnippets(): Snippet[] {
+    return [...this.snippets].sort((a, b) => b.updatedAt - a.updatedAt).map((s) => structuredClone(s))
+  }
+
+  /**
+   * 新增或按 id 修改一条收藏：只改这一条，不用界面传来的整表覆盖。
+   * 名称、标签、SQL 在这里校验长度，超限直接报错。
+   */
+  saveSnippet(input: SnippetInput): Snippet {
+    const now = Date.now()
+    let saved: Snippet
+    if (input.id) {
+      const idx = this.snippets.findIndex((s) => s.id === input.id)
+      if (idx < 0) throw new Error('收藏不存在或已被删除')
+      const cur = this.snippets[idx]
+      saved = {
+        ...cur,
+        name: input.name !== undefined ? checkSnippetName(input.name) : cur.name,
+        sql: input.sql !== undefined ? checkSnippetSql(input.sql) : cur.sql,
+        tags: input.tags !== undefined ? checkSnippetTags(input.tags) : cur.tags,
+        updatedAt: Math.max(now, cur.updatedAt + 1)
+      }
+      applyBinding(saved, input)
+      this.snippets[idx] = saved
+    } else {
+      saved = {
+        id: randomUUID(),
+        name: checkSnippetName(input.name),
+        sql: checkSnippetSql(input.sql),
+        tags: checkSnippetTags(input.tags),
+        createdAt: now,
+        updatedAt: now
+      }
+      applyBinding(saved, input)
+      this.snippets.push(saved)
+    }
+    this.write('snippets.json', this.snippets)
+    return structuredClone(saved)
+  }
+
+  /** 删除一条收藏；不存在时什么也不做 */
+  deleteSnippet(id: string): void {
+    const next = this.snippets.filter((s) => s.id !== id)
+    if (next.length === this.snippets.length) return
+    this.snippets = next
+    this.write('snippets.json', this.snippets)
+  }
+
   // ---------- SSH 主机指纹 ----------
 
   getHostKey(host: string, port: number): KnownHostRecord | undefined {
@@ -394,6 +473,16 @@ function mergeAgents(
   const out = { ...base }
   for (const kind of Object.keys(base) as AgentKind[]) out[kind] = { ...base[kind], ...(patch?.[kind] ?? {}) }
   return out
+}
+
+/** 写入收藏的连接 / 库绑定：undefined 保持原值，null 或空串解除绑定 */
+function applyBinding(s: Snippet, input: SnippetInput): void {
+  for (const key of ['connectionId', 'database'] as const) {
+    const v = input[key]
+    if (v === undefined) continue
+    if (typeof v === 'string' && v) s[key] = v
+    else delete s[key]
+  }
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {

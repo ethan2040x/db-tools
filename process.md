@@ -4,7 +4,9 @@
 
 ### 进行中
 
-- **E02-04 SQL 收藏夹** · 状态：进行中 · 档位：轻量流程 · 实现升档：否 · 启动基线：`M package.json`（存量 icon 脚本一行）、`?? .serena/`、`?? build/`、`?? scripts/make-icon.mjs`（均不纳入）· 启动：2026-12-10
+- **E02-05 对话记录搜索与导出 Markdown** · 状态：进行中 · 档位：轻量流程 · 实现升档：否 · 启动基线：`M package.json`（存量 icon 脚本一行）、`?? .serena/`、`?? build/`、`?? scripts/make-icon.mjs`（均不纳入）· 启动：2026-12-10
+
+- **E02-04 SQL 收藏夹** · 状态：已完成 · 档位：轻量流程 · 一轮实现 · 改动：`snippets.json` 存储与校验、查询页「历史 / 收藏」面板、收藏按钮、历史加入收藏 · 验证：typecheck / vitest 205 通过 1 既有跳过 / build / `e2e/smoke-snippets.mjs` 全过 · 评审：APPROVE，4 个 LOW 并入 E02-06 · 已提交：见 git log `feat(E02-04)` · 日志：`docs/development/log/E02-04-snippets.md` · 下一张：E02-05
 
 - **E02-03 表和字段的业务备注** · 状态：已完成 · 档位：轻量流程 · 两轮实现 · 改动：`annotations.json` 存储、表结构页编辑、备注随结构发给模型并纳入 schemaKey、describe_table 带备注、「AI 生成备注」草稿 · 验证：typecheck / vitest 191 通过 1 既有跳过 / build / `e2e/smoke-annotations.mjs` 全过 · 评审：APPROVE，4 个 MEDIUM 与 LOW 均已修 · 已提交：见 git log `feat(E02-03)` · 日志：`docs/development/log/E02-03-annotations.md` · 下一张：E02-04
 

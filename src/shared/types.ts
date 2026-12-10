@@ -327,6 +327,34 @@ export interface HistoryEntry {
   ok: boolean
 }
 
+// ---------------- SQL 收藏夹 ----------------
+
+/** 一条收藏的查询（保存在本机 snippets.json） */
+export interface Snippet {
+  id: string
+  name: string
+  sql: string
+  /** 收藏时所在的连接；连接删除后保留 id，但界面不再显示连接名 */
+  connectionId?: string
+  database?: string
+  tags: string[]
+  createdAt: number
+  updatedAt: number
+}
+
+/**
+ * 保存收藏：不带 id 为新增（name、sql 必填）；带 id 为按 id 修改这一条，
+ * 未传的字段保持原值，connectionId / database 传 null 表示解除绑定。
+ */
+export interface SnippetInput {
+  id?: string
+  name?: string
+  sql?: string
+  connectionId?: string | null
+  database?: string | null
+  tags?: string[]
+}
+
 // ---------------- 设置 ----------------
 
 export type ThemeSetting = 'system' | 'light' | 'dark'

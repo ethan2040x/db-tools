@@ -52,6 +52,11 @@ const api: DbToolsApi = {
     list: (id) => call('history:list', id),
     clear: () => call('history:clear')
   },
+  snippets: {
+    list: () => call('snippets:list'),
+    save: (input) => call('snippets:save', input),
+    remove: (id) => call('snippets:remove', id)
+  },
   settings: {
     get: () => call('settings:get'),
     update: (u) => call('settings:update', u)

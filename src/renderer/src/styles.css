@@ -1570,3 +1570,118 @@ button {
   color: var(--fg-muted);
   background: var(--bg-hover);
 }
+
+/* ---------- 查询页的历史 / 收藏面板 ---------- */
+
+.lib-panel {
+  width: 520px;
+  max-height: 420px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.lib-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.lib-search {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg-faint);
+}
+.lib-search .input {
+  flex: 1;
+}
+.lib-list {
+  overflow: auto;
+  padding: 4px;
+}
+.lib-empty {
+  padding: 10px 8px;
+  font-size: 12px;
+}
+.lib-item {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 4px 5px 8px;
+  border-radius: 5px;
+}
+.lib-item:hover {
+  background: var(--bg-hover);
+}
+.lib-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.lib-item .meta {
+  font-size: 10.5px;
+  color: var(--fg-muted);
+}
+.lib-sql {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.snippet-item .lib-sql {
+  color: var(--fg-muted);
+}
+.lib-action {
+  width: 24px;
+  height: 22px;
+  visibility: hidden;
+}
+.lib-item:hover .lib-action {
+  visibility: visible;
+}
+.snippet-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+.snippet-title {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.snippet-tag {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--bg-selected-soft);
+  color: var(--accent);
+}
+.snippet-conn {
+  flex-shrink: 0;
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--fg-faint);
+}
+.snippet-preview {
+  margin: 0;
+  max-height: 160px;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  background: var(--bg-subtle);
+  border-radius: 6px;
+  padding: 8px 10px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: text;
+}

@@ -19,6 +19,8 @@ import type {
   SchemaSnapshot,
   SettingsPublic,
   SettingsUpdate,
+  Snippet,
+  SnippetInput,
   TableAnnotation,
   TableDataRequest,
   TableDataResponse,
@@ -64,6 +66,13 @@ export interface DbToolsApi {
   history: {
     list(connectionId?: string): Promise<HistoryEntry[]>
     clear(): Promise<void>
+  }
+  snippets: {
+    /** 全部收藏，最近修改的在前 */
+    list(): Promise<Snippet[]>
+    /** 新增（不带 id）或按 id 修改一条；返回保存后的收藏 */
+    save(input: SnippetInput): Promise<Snippet>
+    remove(id: string): Promise<void>
   }
   settings: {
     get(): Promise<SettingsPublic>

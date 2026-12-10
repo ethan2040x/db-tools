@@ -9,6 +9,7 @@ import type {
   ExecuteRequest,
   MenuItemSpec,
   SettingsUpdate,
+  SnippetInput,
   TableAnnotation,
   TableDataRequest,
   TableRef,
@@ -111,6 +112,11 @@ export function registerIpc({ store, manager, ai, conversations, mcp }: Deps): v
   handle('query:closeSession', (sessionId: string) => manager.closeSession(sessionId))
   handle('history:list', (id?: string) => store.listHistory(id).slice(0, 200))
   handle('history:clear', () => store.clearHistory())
+
+  // ---------- SQL 收藏夹 ----------
+  handle('snippets:list', () => store.listSnippets())
+  handle('snippets:save', (input: SnippetInput) => store.saveSnippet(input))
+  handle('snippets:remove', (id: string) => store.deleteSnippet(id))
 
   // ---------- 设置 ----------
   handle('settings:get', () => store.getSettings())
