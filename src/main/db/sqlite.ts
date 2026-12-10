@@ -12,7 +12,7 @@ import type {
   TableDetail
 } from '@shared/types'
 import { quoteIdent, splitStatements } from '@shared/sql'
-import { SqlDriver, type Session, type SessionOptions, errorMessage, normalizeRows } from './driver'
+import { SqlDriver, type Session, type SessionOptions, type WriteConnection, errorMessage, normalizeRows } from './driver'
 
 const MAIN_DB = 'main'
 
@@ -246,6 +246,32 @@ export class SqliteDriver extends SqlDriver {
     // 只读连接：连接级 query_only，任何写入都由 SQLite 本身拒绝（PRAGMA 语句会被上层只读检查拦住，用户关不掉）
     if (opts?.readonly) db.exec('PRAGMA query_only = ON')
     return new SqliteSession(db, !!opts?.readonly)
+  }
+
+  /** 数据导入：单独打开一个连接（同步执行，导入方在批与批之间让出事件循环） */
+  async openWriter(): Promise<WriteConnection> {
+    const db = open(this.cfg.filePath!)
+    const cache = new Map<string, StatementSync>()
+    return {
+      transactional: true,
+      async run(sql: string, params: unknown[] = []): Promise<number> {
+        let stmt = cache.get(sql)
+        if (!stmt) {
+          if (cache.size >= 16) cache.clear()
+          stmt = db.prepare(sql)
+          cache.set(sql, stmt)
+        }
+        return Number(stmt.run(...(params as never[])).changes)
+      },
+      isConnectionError: () => !db.isOpen,
+      async close(): Promise<void> {
+        if (db.isOpen) db.close()
+      },
+      // SQLite 同步执行，不存在“语句执行中”的时刻可以打断；关闭连接即回滚未提交的事务
+      async destroy(): Promise<void> {
+        if (db.isOpen) db.close()
+      }
+    }
   }
 
   async close(): Promise<void> {

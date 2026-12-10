@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type { DbToolsApi } from '@shared/api'
-import type { AiEvent, AiInlineEvent } from '@shared/types'
+import type { AiEvent, AiInlineEvent, ImportEvent } from '@shared/types'
 
 type Envelope = { ok: true; data: unknown } | { ok: false; error: string }
 
@@ -38,6 +38,13 @@ const api: DbToolsApi = {
     tableCount: (req) => call('db:tableCount', req),
     applyChanges: (req) => call('db:applyChanges', req),
     dropOrTruncate: (ref, action, type) => call('db:dropOrTruncate', ref, action, type)
+  },
+  imports: {
+    chooseFile: () => call('import:chooseFile'),
+    preview: (req) => call('import:preview', req),
+    start: (req) => call('import:start', req),
+    cancel: (jobId) => call('import:cancel', jobId),
+    onEvent: (cb) => subscribe<ImportEvent>('import:event', cb)
   },
   annotations: {
     get: (id, db) => call('annotations:get', id, db),

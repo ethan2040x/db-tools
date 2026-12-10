@@ -18,6 +18,11 @@ const TYPE_COLOR: Record<string, string> = {
   redis: '#d82c20'
 }
 
+/** 支持数据导入的连接类型：MySQL、PostgreSQL、SQLite、Doris、SelectDB */
+function canImport(conn: ConnectionInfo): boolean {
+  return sqlDialect(conn.type) !== null
+}
+
 function Row(props: {
   depth: number
   expanded?: boolean
@@ -100,6 +105,7 @@ function ObjectGroup(props: { conn: ConnectionInfo; database: string; schema?: s
   const openQuery = useApp((s) => s.openQuery)
   const refreshTree = useApp((s) => s.refreshTree)
   const setSelection = useApp((s) => s.setSelection)
+  const openImportDialog = useApp((s) => s.openImportDialog)
   const sendChat = useChat((s) => s.send)
   const objects = props.objects.filter((o) => o.type === type && (!filter || o.name.toLowerCase().includes(filter)))
   if (filter && objects.length === 0) return null
@@ -129,6 +135,8 @@ function ObjectGroup(props: { conn: ConnectionInfo; database: string; schema?: s
       { type: 'separator' },
       { id: 'ai', label: `AI 解读这个${n}` },
       { id: 'copy', label: '复制名称' },
+      // 数据导入：只读连接置灰（主进程同样会拒绝）
+      ...(canImport(conn) && !isView ? [{ type: 'separator' as const }, { id: 'import', label: '导入数据…', enabled: !conn.readonly }] : []),
       ...(isEs && isView
         ? []
         : [
@@ -154,6 +162,8 @@ function ObjectGroup(props: { conn: ConnectionInfo; database: string; schema?: s
         })
       case 'copy':
         return void api.ui.copyText(o.name)
+      case 'import':
+        return openImportDialog({ connectionId: conn.id, database, schema, table: o.name })
       case 'truncate':
       case 'drop': {
         const verb = choice === 'drop' ? '删除' : '清空'
@@ -220,7 +230,13 @@ function SchemaNode(props: { conn: ConnectionInfo; database: string; schema: str
   const [open, setOpen] = useState(props.defaultOpen)
   const selection = useApp((s) => s.selection)
   const setSelection = useApp((s) => s.setSelection)
+  const openImportDialog = useApp((s) => s.openImportDialog)
   const selected = selection.connectionId === props.conn.id && selection.database === props.database && selection.schema === props.schema
+  const menu = async () => {
+    setSelection({ connectionId: props.conn.id, database: props.database, schema: props.schema })
+    const choice = await api.ui.contextMenu([{ id: 'import-new', label: '导入为新表…', enabled: !props.conn.readonly }])
+    if (choice === 'import-new') openImportDialog({ connectionId: props.conn.id, database: props.database, schema: props.schema })
+  }
   return (
     <>
       <Row
@@ -229,6 +245,7 @@ function SchemaNode(props: { conn: ConnectionInfo; database: string; schema: str
         expanded={open || !!props.filter}
         selected={selected}
         onToggle={() => setOpen(!open)}
+        onContextMenu={() => void menu()}
         onClick={() => setSelection({ connectionId: props.conn.id, database: props.database, schema: props.schema })}
         icon={<Layers size={14} color="var(--fg-muted)" />}
         label={props.schema}
@@ -245,6 +262,7 @@ function DatabaseNode(props: { conn: ConnectionInfo; database: string; depth: nu
   const setSelection = useApp((s) => s.setSelection)
   const openQuery = useApp((s) => s.openQuery)
   const refreshTree = useApp((s) => s.refreshTree)
+  const openImportDialog = useApp((s) => s.openImportDialog)
   const version = useApp((s) => s.treeVersion[`conn:${conn.id}`] ?? 0)
   const isPg = conn.type === 'postgres'
   const serverVersion = useApp((s) => s.connected[conn.id])
@@ -256,10 +274,12 @@ function DatabaseNode(props: { conn: ConnectionInfo; database: string; depth: nu
     const choice = await api.ui.contextMenu([
       { id: 'query', label: '新建查询' },
       { id: 'ai', label: '让 AI 介绍这个库' },
+      ...(canImport(conn) ? [{ id: 'import-new', label: '导入为新表…', enabled: !conn.readonly }] : []),
       { type: 'separator' },
       { id: 'refresh', label: '刷新' }
     ])
     if (choice === 'query') openQuery({ connectionId: conn.id, database })
+    else if (choice === 'import-new') openImportDialog({ connectionId: conn.id, database, schema: isPg ? 'public' : undefined })
     else if (choice === 'refresh') refreshTree(`conn:${conn.id}`)
     else if (choice === 'ai') {
       void useChat.getState().send('这个数据库里有哪些表？请按业务模块归类，说明每张表的用途和表之间的关系。', {
@@ -309,6 +329,7 @@ function ConnectionNode({ conn, filter }: { conn: ConnectionInfo; filter: string
   const openConnectionDialog = useApp((s) => s.openConnectionDialog)
   const refreshTree = useApp((s) => s.refreshTree)
   const loadConnections = useApp((s) => s.loadConnections)
+  const openImportDialog = useApp((s) => s.openImportDialog)
   const version = useApp((s) => s.treeVersion[`conn:${conn.id}`] ?? 0)
   const [connecting, setConnecting] = useState(false)
   const [defaultDb, setDefaultDb] = useState<string | undefined>()
@@ -334,6 +355,8 @@ function ConnectionNode({ conn, filter }: { conn: ConnectionInfo; filter: string
       { id: 'query', label: '新建查询' },
       connected ? { id: 'disconnect', label: '断开连接' } : { id: 'connect', label: '连接' },
       { id: 'refresh', label: '刷新', enabled: !!connected },
+      // SQLite 没有库节点：在连接上提供「导入为新表」
+      ...(conn.type === 'sqlite' ? [{ id: 'import-new', label: '导入为新表…', enabled: !!connected && !conn.readonly }] : []),
       { type: 'separator' },
       { id: 'edit', label: '编辑连接…' },
       { id: 'duplicate', label: '复制连接' },
@@ -352,6 +375,9 @@ function ConnectionNode({ conn, filter }: { conn: ConnectionInfo; filter: string
         break
       case 'refresh':
         refreshTree(`conn:${conn.id}`)
+        break
+      case 'import-new':
+        openImportDialog({ connectionId: conn.id, database: SINGLE_DB_NAME.sqlite! })
         break
       case 'edit':
         openConnectionDialog(conn)

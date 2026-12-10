@@ -2,9 +2,10 @@ import Anthropic from '@anthropic-ai/sdk'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { AiChatRequest, AiContext, AiEvent, AiInlineEvent, AiInlineRequest, AiUsage, DatabaseAnnotations, DbType } from '@shared/types'
+import type { AiChatRequest, AiContext, AiEvent, AiInlineEvent, AiInlineRequest, AiUsage, DatabaseAnnotations, DbType, ImportAssistRequest } from '@shared/types'
 import { stripCodeFence } from '@shared/sql'
 import { annotationKey } from '@shared/annotations'
+import { AI_SAMPLE_CELL_CHARS, clipSamples, clipText } from '@shared/importing'
 import { sqlDialect } from '@shared/types'
 import type { ConnectionManager } from '../db/manager'
 import { errorMessage, qualifiedName } from '../db/driver'
@@ -16,7 +17,14 @@ import { contextBlock, resultForModel, schemaBlock } from './context'
 import { AgentError, type AgentTurnResult, type ChatEmit, type DistributiveOmit } from './events'
 import { childEnv, findExecutable } from './executables'
 import type { ConversationStore } from './history'
-import { ANNOTATE_SYSTEM_PROMPT, CHAT_SYSTEM_PROMPT, INLINE_SYSTEM_PROMPT, agentPreamble } from './prompts'
+import {
+  ANNOTATE_SYSTEM_PROMPT,
+  CHAT_SYSTEM_PROMPT,
+  IMPORT_DDL_SYSTEM_PROMPT,
+  IMPORT_MAPPING_SYSTEM_PROMPT,
+  INLINE_SYSTEM_PROMPT,
+  agentPreamble
+} from './prompts'
 import { SESSION_MCP_NAME, SessionMcp, type SessionMcpEndpoint } from '../mcp/session'
 import { DB_TOOL_DESCRIPTIONS, DB_TOOL_JSON_SCHEMAS, DB_TOOL_NAMES, type ToolTarget, formatTableDetail, runDbTool } from './tools'
 
@@ -578,10 +586,19 @@ export class AiService {
     this.inlineAborts.set(req.requestId, abort)
     const cfg = this.deps.getConfig()
     try {
-      const system = req.annotate ? ANNOTATE_SYSTEM_PROMPT : INLINE_SYSTEM_PROMPT
-      const text = req.annotate
-        ? await this.buildAnnotateText(req.context, req.annotate, req.instruction)
-        : await this.buildUserText(undefined, req.context, `需求：${req.instruction}`)
+      const assist = req.importAssist
+      const system = assist
+        ? assist.kind === 'mapping'
+          ? IMPORT_MAPPING_SYSTEM_PROMPT
+          : IMPORT_DDL_SYSTEM_PROMPT
+        : req.annotate
+          ? ANNOTATE_SYSTEM_PROMPT
+          : INLINE_SYSTEM_PROMPT
+      const text = assist
+        ? await this.buildImportText(req.context, assist, req.instruction)
+        : req.annotate
+          ? await this.buildAnnotateText(req.context, req.annotate, req.instruction)
+          : await this.buildUserText(undefined, req.context, `需求：${req.instruction}`)
       if (cfg.backend === 'agent') {
         const out = await this.agentInline(cfg, system, text, abort, (delta) => emit({ type: 'delta', text: delta }))
         if (abort.signal.aborted) throw new AgentError('已取消')
@@ -646,6 +663,33 @@ export class AiService {
     const header = contextBlock({ ctx: { connectionId, database }, dialect, connectionName: this.deps.connectionName(connectionId), serverVersion })
     const extra = instruction.trim() ? `\n\n补充要求：${instruction.trim()}` : ''
     return `${header}\n\n<table>\n${formatTableDetail(detail, ann)}\n</table>\n\n<samples rows="${ANNOTATE_SAMPLE_ROWS}">\n${samples}\n</samples>\n\n请为表 ${target.table} 及其每一列写业务备注草稿。${extra}`
+  }
+
+  /**
+   * 数据导入向导的 AI 草稿输入：只有文件列名、不超过 5 行样例（每个值最多 200 字符，这里再截断一次，不信任界面传来的数量）
+   * 和目标表结构（映射时）。不读文件、不查表里的数据。
+   */
+  private async buildImportText(ctx: AiContext, a: ImportAssistRequest, instruction: string): Promise<string> {
+    if (!ctx.connectionId) throw new Error('没有选中数据库连接')
+    const connectionId = ctx.connectionId
+    const serverVersion = await this.serverVersion(connectionId)
+    const driver = await this.deps.manager.ready(connectionId)
+    const dialect = driver.type
+    const database = ctx.database || this.deps.manager.defaultDatabase(connectionId) || ''
+    const schema = dialect === 'postgres' ? a.schema || 'public' : undefined
+    const columns = (Array.isArray(a.fileColumns) ? a.fileColumns : []).slice(0, 500).map((c) => clipText(String(c), AI_SAMPLE_CELL_CHARS))
+    const samples = clipSamples((Array.isArray(a.samples) ? a.samples : []).map((r) => (Array.isArray(r) ? r.slice(0, columns.length) : [])))
+    const header = contextBlock({ ctx: { connectionId, database }, dialect, connectionName: this.deps.connectionName(connectionId), serverVersion })
+    const fileBlock = `<file_columns>\n${JSON.stringify(columns)}\n</file_columns>\n\n<samples rows="${samples.length}">\n${JSON.stringify(samples)}\n</samples>`
+    const extra = instruction?.trim() ? `\n\n补充要求：${instruction.trim()}` : ''
+    const table = clipText(String(a.table ?? ''), AI_SAMPLE_CELL_CHARS)
+    if (a.kind === 'mapping') {
+      const detail = await this.deps.manager.describeTable({ connectionId, database, schema, table: a.table })
+      return `${header}\n\n<table>\n${formatTableDetail(detail)}\n</table>\n\n${fileBlock}\n\n请给出文件列到表 ${table} 字段的映射。${extra}`
+    }
+    const types = (Array.isArray(a.inferredTypes) ? a.inferredTypes : []).slice(0, columns.length).map((t) => clipText(String(t), 40))
+    const target = `<target table="${table}"${schema ? ` schema="${schema}"` : ''} />`
+    return `${header}\n\n${target}\n\n${fileBlock}\n\n<inferred_types>\n${JSON.stringify(types)}\n</inferred_types>\n\n请为新表 ${table} 写建表语句。${extra}`
   }
 
   cancelInline(requestId: string): void {

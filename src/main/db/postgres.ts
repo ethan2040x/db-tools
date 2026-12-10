@@ -1,4 +1,5 @@
 import pg from 'pg'
+import { randomBytes } from 'node:crypto'
 import type {
   ColumnInfo,
   ConnectionInput,
@@ -11,7 +12,7 @@ import type {
   TableDetail
 } from '@shared/types'
 import { quoteIdent, splitStatements } from '@shared/sql'
-import { SqlDriver, type Session, type SessionOptions, errorMessage, normalizeRows } from './driver'
+import { SqlDriver, type Session, type SessionOptions, type WriteConnection, errorMessage, normalizeRows } from './driver'
 
 const READONLY_TIMEOUT_MS = 30_000
 
@@ -450,11 +451,77 @@ export class PostgresDriver extends SqlDriver {
     return new PgSession(client, this, db, !!opts?.readonly)
   }
 
+  /** 数据导入：新建一条独立连接；带参数的语句走扩展协议 */
+  async openWriter(database: string): Promise<WriteConnection> {
+    const db = database || this.defaultDb
+    const client = this.newClient(db)
+    await client.connect()
+    // 本次导入专属的 application_name：硬取消时核对 pg_stat_activity，确认终止的是这条连接
+    const marker = `dbtools-import-${randomBytes(8).toString('hex')}`
+    let user = ''
+    try {
+      await client.query(`SET application_name = '${marker}'`)
+      user = String((await client.query<{ u: string }>('SELECT session_user AS u')).rows[0]?.u ?? '')
+    } catch (e) {
+      await client.end().catch(() => undefined)
+      throw e
+    }
+    return {
+      transactional: true,
+      async run(sql: string, params: unknown[] = []): Promise<number> {
+        const res = await client.query({ text: sql, values: params })
+        return res.rowCount ?? 0
+      },
+      isConnectionError: isPgConnectionError,
+      async close(): Promise<void> {
+        await client.end().catch(() => undefined)
+      },
+      destroy: async () => {
+        const pid = (client as unknown as { processID: number | null }).processID
+        ;(client as unknown as { connection?: { stream?: { destroy(): void } } }).connection?.stream?.destroy()
+        if (!pid) return
+        // 服务端：核对这个 pid 是本次导入的连接（同一账号、专属 application_name）后再终止，
+        // 等锁中的语句不会在锁释放后继续执行，未提交的事务回滚；核对不上只断开
+        const pool = this.pool(db)
+        try {
+          const r = await pool.query<PgActivityRow>('SELECT pid, usename, application_name FROM pg_stat_activity WHERE pid = $1', [pid])
+          if (pgTerminateAllowed(r.rows[0], { pid, user, appName: marker })) await pool.query('SELECT pg_terminate_backend($1)', [pid])
+        } catch {
+          /* 核对或终止失败：只断开 */
+        }
+      }
+    }
+  }
+
   async close(): Promise<void> {
     await Promise.all([...this.pools.values()].map((p) => p.end().catch(() => undefined)))
     this.pools.clear()
     this.types.clear()
   }
+}
+
+interface PgActivityRow {
+  pid?: unknown
+  usename?: unknown
+  application_name?: unknown
+}
+
+/** 硬取消前的核对：pg_stat_activity 里这个 pid 的账号是导入用的账号，application_name 是本次导入建连接时设的专属标记 */
+export function pgTerminateAllowed(row: PgActivityRow | undefined, expect: { pid: number; user: string; appName: string }): boolean {
+  if (!row || !expect.user || !expect.appName) return false
+  return Number(row.pid) === expect.pid && String(row.usename ?? '') === expect.user && String(row.application_name ?? '') === expect.appName
+}
+
+/**
+ * 导入时判断是不是连接层面的错误（应中止，不再逐行重试）：
+ * 没有 severity（客户端已关闭、套接字断开等）、severity 为 FATAL / PANIC，或 SQLSTATE 属于 08（连接异常）、57P（管理员关闭等）。
+ */
+export function isPgConnectionError(e: unknown): boolean {
+  const err = e as { severity?: string; code?: string } | null
+  if (!err?.severity) return true
+  if (err.severity === 'FATAL' || err.severity === 'PANIC') return true
+  const code = String(err.code ?? '')
+  return code.startsWith('08') || code.startsWith('57P')
 }
 
 function literal(s: string): string {

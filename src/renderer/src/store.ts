@@ -21,6 +21,14 @@ export interface Tab {
   filePath?: string
 }
 
+/** 数据导入向导的目标：给出 table 时导入到已有的表，否则导入为新表 */
+export interface ImportTarget {
+  connectionId: string
+  database: string
+  schema?: string
+  table?: string
+}
+
 export interface TreeSelection {
   connectionId?: string
   database?: string
@@ -39,6 +47,8 @@ interface AppState {
   selection: TreeSelection
   connectionDialog: { open: boolean; editing?: ConnectionInfo }
   settingsOpen: boolean
+  /** 数据导入向导（null 表示关闭） */
+  importDialog: ImportTarget | null
   /** 侧边栏刷新信号：key → 版本号 */
   treeVersion: Record<string, number>
 
@@ -57,6 +67,8 @@ interface AppState {
   openConnectionDialog(editing?: ConnectionInfo): void
   closeConnectionDialog(): void
   setSettingsOpen(open: boolean): void
+  openImportDialog(target: ImportTarget): void
+  closeImportDialog(): void
   setSettings(s: SettingsPublic): void
   refreshTree(key: string): void
 }
@@ -74,6 +86,7 @@ export const useApp = create<AppState>()((set, get) => ({
   selection: {},
   connectionDialog: { open: false },
   settingsOpen: false,
+  importDialog: null,
   treeVersion: {},
 
   async init() {
@@ -185,6 +198,14 @@ export const useApp = create<AppState>()((set, get) => ({
 
   setSettingsOpen(open) {
     set({ settingsOpen: open })
+  },
+
+  openImportDialog(target) {
+    set({ importDialog: target })
+  },
+
+  closeImportDialog() {
+    set({ importDialog: null })
   },
 
   setSettings(settings) {

@@ -17,6 +17,11 @@ import type {
   ExplainRequest,
   ExplainResponse,
   HistoryEntry,
+  ImportEvent,
+  ImportFileInfo,
+  ImportPreview,
+  ImportPreviewRequest,
+  ImportStartRequest,
   McpStatus,
   MenuItemSpec,
   SchemaSnapshot,
@@ -54,6 +59,17 @@ export interface DbToolsApi {
     tableCount(req: TableDataRequest): Promise<number>
     applyChanges(req: ApplyChangesRequest): Promise<number>
     dropOrTruncate(ref: TableRef, action: 'drop' | 'truncate', objectType: 'table' | 'view'): Promise<void>
+  }
+  /** 数据导入（CSV / JSON）：文件只能通过主进程的对话框选择，之后用 token 指代 */
+  imports: {
+    /** 打开文件对话框；取消时返回 null */
+    chooseFile(): Promise<ImportFileInfo | null>
+    /** 预览前 50 行，并探测编码、格式、分隔符；传入的选项覆盖探测结果 */
+    preview(req: ImportPreviewRequest): Promise<ImportPreview>
+    /** 检查通过后开始导入，返回任务 id；进度和结果通过 onEvent 推送 */
+    start(req: ImportStartRequest): Promise<string>
+    cancel(jobId: string): Promise<void>
+    onEvent(cb: (e: ImportEvent) => void): () => void
   }
   annotations: {
     /** 一个库的全部业务备注，键见 annotationKey */

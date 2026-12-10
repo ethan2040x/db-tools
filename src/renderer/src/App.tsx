@@ -9,6 +9,7 @@ import { Sidebar } from './components/Sidebar'
 import { AiPanel } from './components/AiPanel'
 import { ConnectionDialog } from './components/ConnectionDialog'
 import { SettingsDialog } from './components/SettingsDialog'
+import { ImportDialog } from './components/ImportDialog'
 import { QueryTab } from './tabs/QueryTab'
 import { TableDataTab } from './tabs/TableDataTab'
 import { StructureTab } from './tabs/StructureTab'
@@ -256,6 +257,7 @@ export function App() {
       </div>
       <ConnectionDialog />
       <SettingsDialog />
+      <ImportDialog />
       <Toasts />
     </div>
   )

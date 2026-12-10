@@ -4,6 +4,7 @@ import type {
   ConnectionInput,
   DatabaseAnnotations,
   DbObject,
+  DbType,
   ExecuteRequest,
   ExecuteResponse,
   ExplainRequest,
@@ -234,6 +235,16 @@ export class ConnectionManager {
     return this.store.getAnnotations(connectionId, database)
   }
 
+  /** 已保存连接的类型（同步读取，不建立连接）；连接不存在时为 undefined */
+  connectionType(connectionId: string): DbType | undefined {
+    return this.store.getConnection(connectionId)?.type
+  }
+
+  /** 结构有变化（例如导入时新建了表）：丢掉这个库的结构快照缓存 */
+  invalidateSnapshot(connectionId: string, database: string): void {
+    this.snapshots.delete(`${connectionId}::${database}`)
+  }
+
   // ---------- 表数据 ----------
 
   async tableData(req: TableDataRequest): Promise<TableDataResponse> {
@@ -287,7 +298,8 @@ export class ConnectionManager {
     }
   }
 
-  private assertWritable(connectionId: string, action: string): void {
+  /** 只读连接上拒绝写操作（表数据编辑、清空 / 删除、数据导入共用） */
+  assertWritable(connectionId: string, action: string): void {
     const ro = this.readonlyConnection(connectionId)
     if (ro) throw new Error(`「${ro.name}」是只读连接，不能${action}。如确需修改，请先在连接设置里取消“只读”。`)
   }

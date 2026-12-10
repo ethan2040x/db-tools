@@ -302,15 +302,17 @@ export interface ReadonlyCheck {
 
 // ---------------- 结构检查：EXPLAIN 的目标语句、WITH 的主语句与可写 CTE ----------------
 
-interface SqlToken {
+export interface SqlToken {
   /** word：未加引号的关键字或标识符（已转大写）；quoted：字符串或带引号的标识符；punct：其他符号 */
   kind: 'word' | 'quoted' | 'punct'
   text: string
+  /** 原文（word 未转大写） */
+  raw: string
   depth: number
 }
 
 /** 把 SQL 切成词法单元：注释跳过，字符串和带引号的标识符作为一个 quoted 单元 */
-function tokenize(sql: string, dialect: SqlDialect): SqlToken[] {
+export function tokenize(sql: string, dialect: SqlDialect): SqlToken[] {
   const out: SqlToken[] = []
   let depth = 0
   let i = 0
@@ -322,24 +324,24 @@ function tokenize(sql: string, dialect: SqlDialect): SqlToken[] {
     }
     const seg = scanSpecial(sql, i, dialect)
     if (seg) {
-      if (!isCommentKind(seg.kind)) out.push({ kind: 'quoted', text: sql.slice(i, seg.end), depth })
+      if (!isCommentKind(seg.kind)) out.push({ kind: 'quoted', text: sql.slice(i, seg.end), raw: sql.slice(i, seg.end), depth })
       i = seg.end
       continue
     }
     const word = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(sql.slice(i, i + 256))
     if (word) {
-      out.push({ kind: 'word', text: word[0].toUpperCase(), depth })
+      out.push({ kind: 'word', text: word[0].toUpperCase(), raw: word[0], depth })
       i += word[0].length
       continue
     }
     const num = /^[0-9][0-9.]*/.exec(sql.slice(i, i + 256))
     if (num) {
-      out.push({ kind: 'punct', text: num[0], depth })
+      out.push({ kind: 'punct', text: num[0], raw: num[0], depth })
       i += num[0].length
       continue
     }
     if (ch === ')') depth = Math.max(0, depth - 1)
-    out.push({ kind: 'punct', text: ch, depth })
+    out.push({ kind: 'punct', text: ch, raw: ch, depth })
     if (ch === '(') depth++
     i++
   }

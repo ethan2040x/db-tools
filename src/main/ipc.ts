@@ -8,6 +8,8 @@ import type {
   ConversationSaveInput,
   ExecuteRequest,
   ExplainRequest,
+  ImportPreviewRequest,
+  ImportStartRequest,
   MenuItemSpec,
   SettingsUpdate,
   SnippetInput,
@@ -23,6 +25,8 @@ import type { ConnectionManager } from './db/manager'
 import type { AiService } from './ai/service'
 import type { ConversationStore } from './ai/history'
 import type { McpBridge } from './mcp/bridge'
+import type { ImportService } from './db/import'
+import { previewFile, type ImportFiles } from './db/importSource'
 import { errorMessage } from './db/driver'
 import { checkBinary } from './binary'
 
@@ -32,6 +36,8 @@ interface Deps {
   ai: AiService
   conversations: ConversationStore
   mcp: McpBridge
+  imports: ImportService
+  importFiles: ImportFiles
 }
 
 /** 注册一个 invoke 处理器，统一包装成 {ok, data|error}，避免 Electron 改写错误信息 */
@@ -49,7 +55,7 @@ function focusedWindow(): BrowserWindow | undefined {
   return BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
 }
 
-export function registerIpc({ store, manager, ai, conversations, mcp }: Deps): void {
+export function registerIpc({ store, manager, ai, conversations, mcp, imports, importFiles }: Deps): void {
   // 只允许写入用户通过对话框选择过的路径
   const writablePaths = new Set<string>()
 
@@ -89,6 +95,29 @@ export function registerIpc({ store, manager, ai, conversations, mcp }: Deps): v
   handle('db:dropOrTruncate', (ref: TableRef, action: 'drop' | 'truncate', type: 'table' | 'view') =>
     manager.dropOrTruncate(ref, action, type)
   )
+
+  // ---------- 数据导入 ----------
+  // 文件只能通过这里的打开对话框选择：主进程登记路径、返回 token，之后的预览和导入只认 token
+  handle('import:chooseFile', async () => {
+    const r = await dialog.showOpenDialog(focusedWindow()!, {
+      title: '选择要导入的文件',
+      filters: [
+        { name: 'CSV / JSON', extensions: ['csv', 'tsv', 'txt', 'json', 'ndjson', 'jsonl'] },
+        { name: '所有文件', extensions: ['*'] }
+      ],
+      properties: ['openFile']
+    })
+    if (r.canceled || !r.filePaths[0]) return null
+    return importFiles.register(r.filePaths[0])
+  })
+  handle('import:preview', async (req: ImportPreviewRequest) => {
+    const pv = await previewFile(importFiles.resolve(req?.token), req)
+    // 导入到已有表：顺带返回这张表是否支持事务（MySQL 按存储引擎），界面据此置灰「整体回滚」；主进程开始导入时还会再校验
+    if (req?.target?.connectionId && req.target.table) Object.assign(pv, await imports.targetInfo(req.target).catch(() => ({})))
+    return pv
+  })
+  handle('import:start', (req: ImportStartRequest) => imports.start(req))
+  handle('import:cancel', (jobId: string) => imports.cancel(String(jobId ?? '')))
 
   // ---------- 业务备注 ----------
   handle('annotations:get', (id: string, db: string) => store.getAnnotations(id, db))

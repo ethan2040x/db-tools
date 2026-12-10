@@ -12,7 +12,7 @@ AI 驱动的 macOS 数据库管理工具。支持 MySQL、PostgreSQL、SQLite、
   - 主机指纹：首次连接时记下跳板机指纹（应用数据目录的 `known_hosts.json`），“测试连接”认证通过后也会记下；之后指纹变化会拒绝连接，且在发送密码之前就拒绝。在连接对话框里点“信任新指纹”并确认后才会替换。
   - SSH 密码和私钥口令是两个独立的密文字段，同样经钥匙串加密，界面只拿到“是否已保存”；编辑时留空表示不修改，切换认证方式后不再用到的密码 / 口令会被清掉。
   - 报错会说明是哪一段失败：SSH 连不上跳板机 / SSH 认证失败 / 跳板机到数据库不通。只有在最近几秒内有转发被跳板机拒绝、且驱动报的是连接类错误时，才会报“跳板机到数据库不通”（附原始错误）；SQL 错误原样显示。只读连接的两层保护在隧道连接上同样生效。
-- 对象树：连接 → 库 →（PostgreSQL 的 schema）→ 表 / 视图，可按表名筛选。右键菜单提供打开、查看结构、新建查询、清空表和删除表。
+- 对象树：连接 → 库 →（PostgreSQL 的 schema）→ 表 / 视图，可按表名筛选。右键菜单提供打开、查看结构、新建查询、导入数据、清空表和删除表。
 - 表数据：分页、点击表头排序、WHERE 筛选、按单元格值筛选。可以直接编辑单元格、新增行、删除行，所有修改在一个事务里提交；任何一条语句影响的行数不是 1，就整体回滚。没有主键的表和视图只读（SQLite 的普通表可通过 rowid 编辑）。
 - 表结构：列、索引、外键和 DDL。
 - 业务备注：在表结构页给表写说明（顶部输入框，回车或离开输入框即保存），双击列表里的「业务备注」列给每列写说明（含枚举值含义）；数据库自带的注释在旁边的「注释」列和「数据库注释」里照常显示，两者互不覆盖。表说明最多 1000 字、单列备注最多 500 字，超出截断。备注只保存在本机应用数据目录的 `annotations.json`（权限 600，按 连接 → 库 →（schema.）表 组织），删除连接时一并删除；文件损坏无法解析时会先改名备份为 `annotations.json.corrupt-<时间戳>`，再从空开始。
@@ -41,6 +41,18 @@ AI 驱动的 macOS 数据库管理工具。支持 MySQL、PostgreSQL、SQLite、
   - 非只读的生产连接：危险语句确认框的文案会带上“生产环境”和连接名；凡是不是只读的语句，执行前都要再确认一次；表格编辑提交前也会确认。
   - **只读是应用层保护，不能替代数据库账号权限**：它只拦本应用里的操作，挡不住其他客户端；Doris / SelectDB、Elasticsearch、Redis 只有语句检查一层。生产库请同时给连接配置只读账号。
 - 结果导出：CSV（带 BOM，Excel 能正确识别中文）、JSON，也可以复制为 TSV。
+- 数据导入（CSV / JSON）：对象树右键表「导入数据…」导入到已有的表；右键库（PostgreSQL 也可以右键 schema，SQLite 右键连接）「导入为新表…」。支持 MySQL、PostgreSQL、SQLite、Doris、SelectDB；Elasticsearch、Redis 不支持。只读连接上菜单置灰，主进程同样拒绝（包括建表语句）。
+  - 文件只能通过「选择文件」对话框选择，主进程按流读取，预览只读开头（前 50 行、最多 4 MB），几百 MB 的文件内存占用也有界。
+  - CSV：引号、引号内的换行和分隔符、`""` 转义、BOM、有无表头；只有一列的文件里空行是一个空值，多列时空行跳过。分隔符（逗号 / 分号 / 制表符）和编码（UTF-8 / GBK）自动探测（编码只看开头 64 KB），可以手动切换。JSON：对象数组，或每行一个对象（NDJSON），顶层是单个对象或标量数组时报错；列取预览里出现过的键，嵌套对象 / 数组写成 JSON 文本，缺的键写 NULL；转成双精度会丢精度的数字（超出 2^53 的整数、`1234567890123456.78` 这类有效位数过多的小数、溢出的数）按原文写入，不丢精度。
+  - 编码按所选编码严格解码：文件里出现不属于该编码的字节（例如开头全是 ASCII、后面才有 GBK 中文的文件被探测成 UTF-8）时，预览或导入直接中止并提示切换编码，不会把乱码写进库。这不算某一行的错误：整体回滚模式回滚；跳过模式也中止整个任务，已提交的批保留并如实报告。
+  - 列映射默认按名称匹配（忽略大小写和下划线）；「AI 建议映射」给出草稿，只采纳文件和表里真实存在的列，可以逐项修改。导入为新表时按样例推断类型生成建表语句草稿，「AI 生成建表语句」也只放进编辑框。建表语句按词法结构检查（跳过字符串、带引号的标识符和注释），向导里实时显示不通过的原因，主进程执行前再查一遍：
+    - 只能是一条 `CREATE TABLE 表名 (列定义…) [表选项]`；表名可以加引号、可以带 schema（PostgreSQL）或库名（MySQL）限定，去掉引号后要和填写的表名一致（PostgreSQL 区分大小写，未加引号的名字按小写比较；MySQL、SQLite 不区分大小写），限定名要和导入目标一致。
+    - 拒绝 `IF NOT EXISTS`、`TEMP` / `TEMPORARY`、`AS` / `SELECT` / `LIKE`（用查询结果或别的表建表，括号里的 `LIKE` 子句和子查询同样拒绝）、`WITH`（PostgreSQL 的 `WITH (存储参数 = 值, …)` 除外）、MySQL 可执行注释和语句中间的分号。
+    - 会把数据写到别的表、外部服务器或文件的写法一律拒绝：ENGINE 只允许白名单（MySQL / MariaDB：InnoDB、MyISAM、Aria、MEMORY、NDB；Doris / SelectDB：OLAP），以及 `INHERITS`、`UNION`、`INSERT_METHOD`、`DATA DIRECTORY`、`INDEX DIRECTORY`、`CONNECTION` 表选项。CHARSET、PARTITION、TABLESPACE、DISTRIBUTED BY 等其他表选项放行。
+  - 值全部走参数绑定（MySQL 用服务端预处理语句），表名、列名加引号。MySQL 的写连接在会话里追加 `STRICT_ALL_TABLES`，即使服务器默认 sql_mode 不严格，坏值（如把 `abc` 写进 INT）也会报错，不会被悄悄改成 0；Doris / SelectDB 的写连接开 `enable_insert_strict`，开不了就不导入，sql_mode 含 `NO_BACKSLASH_ESCAPES` 时拒绝导入（这时客户端转义不可靠）。多行 INSERT 每批行数可设（默认 500），并按列数自动降到参数个数上限以内（PostgreSQL / MySQL 65535、SQLite 32766）；一批的值超过 4 MB（MySQL 另外不超过 `max_allowed_packet` 的一半）时提前提交。空字符串是否当 NULL 可选；布尔、数字、日期按目标列类型做保守转换（如 `yes` → true、`2024/1/2` → `2024-01-02`），转不了就交给数据库报错，计入这一行的错误。
+  - 出错时「整体回滚」（默认）：整个导入在一个事务里，独占一条新连接，任何一行出错、取消或连接断开都回滚，表里的数据与导入前一致；「跳过出错的行」：按批提交，出错的批逐行重试，坏行跳过，取消时已提交的批保留。Doris / SelectDB 没有多语句事务，只能按批提交（这条路径未在 Doris / SelectDB 上实际验证）。MySQL 按表的存储引擎判断能不能回滚，InnoDB、NDB 以外的引擎（MyISAM、MEMORY 等）一律视为不支持事务，查不到存储引擎时也一样（向导提示「无法确认这张表是否支持事务」）：选表后「整体回滚」置灰，主进程同样拒绝；「跳过出错的行」固定每批 1 行（单行 INSERT 是原子的，不会出现一批写了一半、重试又写一遍），结果里注明这张表不支持事务。导入为新表时建表语句指定了这类引擎，整体回滚模式会失败，表保留但没有数据。导入为新表时建表语句单独执行（MySQL 的 DDL 会隐式提交），导入失败时表保留但没有数据，不会自动删除。
+  - 开始导入后立即进入任务：先是「准备中」（读表结构、查存储引擎、打开写连接），每一步最多等 15 秒，超时报「目标表可能被锁住，请稍后再试」；准备中取消立即结束，被放弃的查询之后才返回也不会开始写入。开始中、准备中、导入中关闭向导都等于取消，取消完成后才关闭，不会出现向导关了、导入还在跑。
+  - 进度和取消：显示已读取 / 已写入 / 跳过的行数，可以取消（当前批结束即停；最后一批写完、提交之前再检查一次，已取消就回滚）。当前语句 3 秒内没有返回（例如表被别的连接锁住）就硬取消：先断开写连接，再在服务端结束它——MySQL 先查 `information_schema.PROCESSLIST` 核对这个连接号是同一账号、正在执行本次导入的语句，才 `KILL`；PostgreSQL 核对 `pg_stat_activity` 里的账号和本次导入专属的 `application_name`，才 `pg_terminate_backend`；核对不上只断开。Doris / SelectDB 可能有多个前端，连接号可能撞号，一律不做服务端 KILL，只断开。整体回滚模式由数据库回滚，结果为「已取消，未写入任何数据」；跳过模式把正在写入的那一批标为「结果未知」并给出行号范围，其余按已确认提交的行数报告；正在提交时被硬取消，结果为「提交结果未知，请核对目标表」；同一张表同时只能有一个导入任务；退出应用时进行中的导入会被中止，未提交的部分回滚。结果给出成功 / 跳过行数和前 20 条错误（文件行号 + 原因，CSV 按物理行计，引号内换行的记录用起始行号）。
 
 **各数据库的差异**
 
@@ -51,7 +63,7 @@ AI 驱动的 macOS 数据库管理工具。支持 MySQL、PostgreSQL、SQLite、
 | Elasticsearch | REST API，用户名密码或 API Key，支持 HTTPS | 索引 / 别名与数据流 | 支持（按 `_id` 更新、删除、新增文档；逐条提交，不支持回滚） | Kibana 控制台格式 + ES SQL |
 | Redis | 单机 / 主从，密码或 ACL 用户，支持 TLS；暂不支持 Cluster、Sentinel | 库 db0–dbN；键按第一个冒号前的前缀分组（`user:*`），每组当作一张表 | 支持（改 key / ttl / value，新增、删除键；元素超过 100 个的集合不能整体改写；逐条提交，不支持回滚） | Redis 命令，一行一条 |
 
-- **Doris / SelectDB**：表结构页可以看到数据模型（UNIQUE / DUPLICATE / AGGREGATE KEY）、分桶和倒排索引；Unique Key 列视为主键。AI 会收到 Doris 建表要点（数据模型、分桶、无外键等）。
+- **Doris / SelectDB**：表结构页可以看到数据模型（UNIQUE / DUPLICATE / AGGREGATE KEY）、分桶和倒排索引；Unique Key 列视为主键。AI 会收到 Doris 建表要点（数据模型、分桶、无外键等）。数据导入只能「跳过出错的行」（按批提交，严格导入模式），**这条路径未在 Doris / SelectDB 上实际验证**。
 - **Elasticsearch**：
   - 字段来自 mapping（对象字段展开为 `user.city` 这样的路径，nested 字段整体作为一列）；表数据页的筛选框使用 Lucene 查询语法（如 `status:paid AND amount:>100`），对 text 字段排序时会自动改用 `.keyword` 子字段。
   - 查询编辑器支持 Kibana Dev Tools 的写法：第一行写 `GET /orders/_search`，下面写 JSON 请求体，多个请求之间空一行；也可以直接写 `SELECT ... FROM orders`（ES SQL）。`_bulk` / `_msearch` 按 NDJSON 发送，`_cat` 自动返回 JSON。
@@ -105,13 +117,13 @@ npm run dist         # 生成 .dmg
 - 网络：没有配置代理时跟随 macOS 系统代理；也可以填写 HTTP 代理（如 `http://127.0.0.1:7890`）或自定义 Base URL。
 - 直连官方 API 时会启用服务端拒答回退（`fallbacks: "default"`）：主模型因安全策略拒答时，由 API 自动换用备用模型。使用自定义 Base URL 时不发送这个参数。
 
-**隐私**：使用 AI 时，当前库的表结构（含你写的业务备注）、编辑器里的 SQL，以及 AI 只读查询的结果（每次最多 50 行）会发送给 Claude API。点“AI 生成备注”时，还会发送这张表最多 5 行样例数据。
+**隐私**：使用 AI 时，当前库的表结构（含你写的业务备注）、编辑器里的 SQL，以及 AI 只读查询的结果（每次最多 50 行）会发送给 Claude API。点“AI 生成备注”时，还会发送这张表最多 5 行样例数据。数据导入向导里点“AI 建议映射”“AI 生成建表语句”时，发送的是文件的列名、最多 5 行样例（每个值最多 200 字符）和目标表结构，不会发送文件的其余内容。
 
 **对话记录只保存在本机**：AI 助手面板的每段对话存成一个 JSON 文件，放在应用数据目录的 `conversations/` 下（macOS 上是 `~/Library/Application Support/AI DB Tools/conversations/`，文件权限 600），不会上传或同步到别处。重启应用后回到上次的对话，面板右上角的“历史对话”可以搜索、切换、重命名和删除；设置 → 通用里的“清空全部对话记录”会停止正在进行的回答并删除全部记录文件；最多保留 200 段，超出后删掉最久没有更新的。记录里包含提问、回答和只读查询的结果，以明文保存，删除记录即删除对应文件。
 
 ## AI 的安全边界
 
-AI 只能读，不能写。写操作只会以 SQL 代码块的形式给出，由你在编辑器里确认后执行（危险语句仍会二次确认）。`run_readonly_query` 有多层防护：
+AI 只能读，不能写。写操作只会以 SQL 代码块的形式给出，由你在编辑器里确认后执行（危险语句仍会二次确认）。数据导入里 AI 只给出列映射和建表语句草稿，真正写库的是你在向导里确认后由应用执行的导入，不经过模型。建表语句经你确认后执行：结构检查拦住了带出别的表数据、写到外部的写法，但列默认值和 CHECK 约束里的表达式不做限制，请在确认前看一眼 AI 给的草稿。`run_readonly_query` 有多层防护：
 
 1. **语句检查**（`src/shared/sql.ts` 中的 `checkReadonlySql`）：只允许一条语句；首个关键字限于 SELECT / WITH / SHOW / DESCRIBE / EXPLAIN / VALUES / TABLE；拒绝 `INTO OUTFILE`、PostgreSQL 的 `SELECT INTO`、`FOR UPDATE`，以及 `pg_terminate_backend`、`SLEEP`、`load_extension` 等有副作用的函数。此外还检查语句结构（跳过字符串、带引号的标识符和注释）：
    - `EXPLAIN` / `EXPLAIN ANALYZE` 的目标语句必须是只读查询；`WITH` 之后的主语句必须是 SELECT / VALUES / TABLE，CTE 里也不能出现 INSERT / UPDATE / DELETE / MERGE（PostgreSQL 的可写 CTE）。
@@ -168,6 +180,7 @@ npm run typecheck
 - `node e2e/smoke-ssh.mjs` 测 SSH 隧道（不依赖 docker 和外部 SSH 服务）：脚本里起本地跳板机（ssh2 的 `Server`）和模拟的 Elasticsearch，新建经隧道的连接并测试成功、侧边栏列出索引、跳板机换密钥后“信任新指纹”，以及 SQLite 不显示 SSH 分组。`tests/ssh.test.ts` 同样用本地跳板机覆盖密码 / 密钥认证、认证失败、目标不可达、指纹变化、断开重连；docker 示例库在线时还会经隧道连 MySQL / PostgreSQL。
 - `node e2e/smoke-charts.mjs` 测查询结果出图（不依赖 docker）：SQLite 示例库按城市聚合后切到图表、悬停提示、切换折线 / 饼图、改序列和 X 轴、导出 PNG（检查 2 倍尺寸以及浅色 / 深色主题下的不透明背景）、复制到剪贴板（会覆盖本机剪贴板）、时间列默认折线、无数值列时的说明，以及 AI 面板工具结果卡片切到图表。`tests/chart.test.ts` 覆盖推断逻辑与刻度计算。
 - `node e2e/smoke-explain.mjs` 测执行计划（不依赖 docker）：SQLite 示例库的连接 + 排序查询看执行计划，树渲染、问题节点警示、点节点看原始属性、切原始输出、多条语句时只看光标所在语句或报错、「AI 诊断」的请求体带 SQL / 计划摘要 / 问题标记，以及 Redis 连接上按钮置灰。`tests/explain.test.ts` 用 `tests/fixtures/explain/` 里从 docker 示例库实际抓取的 MySQL / PostgreSQL 输出覆盖解析和每条问题标记规则，SQLite 在示例库上实际执行；docker 示例库在线时还会验证主进程的 ANALYZE 与只读连接校验。
+- `node e2e/smoke-import.mjs` 测数据导入（不依赖 docker）：把带引号内换行的 CSV 导入 SQLite 示例库的 users 表（AI 建议映射，模拟 API），以及把 NDJSON 导入为新表（AI 生成建表语句），检查行数和发给模型的样例不超过 5 行。`tests/import.test.ts` 覆盖 CSV / JSON 解析、GBK、类型推断与转换、名称匹配、参数个数上限分批、建表语句检查，以及 SQLite 上的完整导入（成功、整体回滚、跳过出错的行、取消、退出时中止、只读连接和非对话框路径被拒、编码错误中止、大整数、一列空行）；docker 示例库在线时还会在 MySQL / PostgreSQL 上建 `imp_` 开头的临时表各跑一遍，结束后删除，其中包括 MyISAM 表的两种模式、服务器 sql_mode 不严格时坏值仍报错、表被另一条连接锁住时的硬取消（含带主键的 PostgreSQL 表在准备阶段被锁住时取消和超时）、PostgreSQL 延迟约束导致 COMMIT 失败，以及 `CREATE TABLE … AS WITH … DELETE` 被拒且源表行数不变。
 - AI 测试使用本地模拟的 Messages API（SSE），不消耗真实额度。它覆盖：工具调用、写操作拦截、参数校验、用户确认与拒绝、中途停止、拒答、401、代理转发、无凭据。
 
 ## Agent 接入
@@ -179,7 +192,7 @@ npm run typecheck
 ## 已知限制（MVP）
 
 - SSH 隧道只支持一级跳板机，不读取 `~/.ssh/config` 和系统的 `known_hosts`；经隧道时 TLS 的 SNI（以及 Elasticsearch 的 Host 头）是 `127.0.0.1`，依赖 SNI / 域名路由的托管服务可能连不上：不只是 Elastic Cloud，也包括部分云上的 PostgreSQL / Redis 代理。
-- 不支持可视化建表/改表（可以让 AI 生成 DDL）、数据导入、ER 图。
+- 不支持可视化建表/改表（可以让 AI 生成 DDL）、ER 图。数据导入不支持 Excel 和 UTF-16 文件；JSON 数字只保留原文、不做进一步换算（例如不会按目标列的精度四舍五入，交给数据库处理）。
 - Doris / SelectDB 只浏览 internal catalog；外部 catalog（Hive、Iceberg 等）可以在查询编辑器里用 `SWITCH catalog` 或 `catalog.db.table` 访问。
 - Elasticsearch 表数据分页受 `index.max_result_window`（默认 10000）限制。
 - MySQL 8 在未开启 SSL 时允许向服务器获取 RSA 公钥（`caching_sha2_password` 在服务器重启后需要）；对网络环境不放心时请开启 SSL。

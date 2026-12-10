@@ -6,6 +6,8 @@ import { AiService } from './ai/service'
 import { ConversationStore } from './ai/history'
 import { registerIpc } from './ipc'
 import { McpBridge } from './mcp/bridge'
+import { ImportService } from './db/import'
+import { ImportFiles } from './db/importSource'
 
 // 端到端测试时使用独立的数据目录，避免污染真实配置
 if (process.env.DBTOOLS_USER_DATA) app.setPath('userData', process.env.DBTOOLS_USER_DATA)
@@ -25,6 +27,7 @@ let mainWindow: BrowserWindow | null = null
 let manager: ConnectionManager | null = null
 let mcp: McpBridge | null = null
 let aiService: AiService | null = null
+let imports: ImportService | null = null
 
 function send(channel: string, payload: unknown): void {
   for (const w of BrowserWindow.getAllWindows()) {
@@ -190,7 +193,9 @@ app.whenReady().then(() => {
     confirm: confirmExternalQuery
   })
   void mcp.sync()
-  registerIpc({ store, manager, ai, conversations, mcp })
+  const importFiles = new ImportFiles()
+  imports = new ImportService({ manager, files: importFiles, emit: (e) => send('import:event', e) })
+  registerIpc({ store, manager, ai, conversations, mcp, imports, importFiles })
   buildMenu()
   createWindow()
   app.on('activate', () => {
@@ -207,5 +212,10 @@ app.on('before-quit', (e) => {
   if (quitting || !manager) return
   e.preventDefault()
   quitting = true
-  void Promise.allSettled([manager.closeAll(), mcp?.stop(), aiService?.dispose()]).finally(() => app.quit())
+  // 先中止进行中的导入（整体回滚模式回滚未提交的数据），再断开连接
+  const m = manager
+  void (imports?.abortAll() ?? Promise.resolve())
+    .catch(() => undefined)
+    .then(() => Promise.allSettled([m.closeAll(), mcp?.stop(), aiService?.dispose()]))
+    .finally(() => app.quit())
 })

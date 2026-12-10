@@ -2058,3 +2058,173 @@ button {
   white-space: pre;
   user-select: text;
 }
+
+/* ---------- 数据导入向导 ---------- */
+
+.import-modal {
+  width: 760px;
+}
+.import-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
+}
+.import-steps {
+  display: flex;
+  gap: 10px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--fg-faint);
+}
+.import-steps .on {
+  color: var(--accent);
+  font-weight: 600;
+}
+.import-error {
+  border-radius: 6px;
+  border-bottom: none;
+}
+.import-file-name {
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.import-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  font-size: 12.5px;
+}
+.import-options > label {
+  color: var(--fg-muted);
+}
+.import-check {
+  font-size: 12.5px;
+  color: var(--fg) !important;
+  text-align: left !important;
+}
+.import-note {
+  font-size: 12px;
+  line-height: 1.5;
+}
+.import-preview {
+  max-height: 260px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.import-preview table {
+  border-collapse: collapse;
+  font-size: 12px;
+  font-family: var(--mono);
+  min-width: 100%;
+}
+.import-preview th,
+.import-preview td {
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.import-preview th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-subtle);
+  font-weight: 600;
+}
+.import-kind {
+  margin-left: 6px;
+  font-weight: 400;
+  font-size: 10.5px;
+  color: var(--fg-faint);
+}
+.import-map {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 340px;
+  overflow: auto;
+}
+.import-map-row {
+  display: grid;
+  grid-template-columns: 180px 1fr 16px 240px;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.import-map-src {
+  font-family: var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.import-map-sample {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.import-ddl {
+  min-height: 220px;
+  font-size: 12px;
+}
+.import-run {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.import-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bg-hover);
+  overflow: hidden;
+}
+.import-bar > div {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.15s;
+}
+.import-counts {
+  font-size: 12px;
+}
+.import-result {
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  user-select: text;
+}
+.import-result.failed .import-result-msg {
+  color: var(--danger);
+}
+.import-result.done .import-result-msg {
+  color: var(--success);
+}
+.import-result-msg {
+  white-space: pre-wrap;
+  font-size: 12.5px;
+}
+.import-errors {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  max-height: 180px;
+  overflow: auto;
+}
+.import-error-row {
+  display: grid;
+  grid-template-columns: 76px 1fr;
+  gap: 8px;
+  word-break: break-all;
+}

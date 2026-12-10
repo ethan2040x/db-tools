@@ -14,7 +14,7 @@ import type {
 } from '@shared/types'
 import { DB_TYPE_LABEL } from '@shared/types'
 import { firstKeyword, quoteIdent, splitStatements } from '@shared/sql'
-import { SqlDriver, type Session, type SessionOptions, errorMessage, normalizeRows } from './driver'
+import { SqlDriver, type Session, type SessionOptions, type WriteConnection, errorMessage, normalizeRows } from './driver'
 
 const READONLY_TIMEOUT_MS = 30_000
 
@@ -134,6 +134,25 @@ class MysqlSession implements Session {
   async close(): Promise<void> {
     await this.conn.end().catch(() => this.conn.destroy())
   }
+}
+
+interface ProcessRow {
+  ID?: unknown
+  USER?: unknown
+  INFO?: unknown
+}
+
+/**
+ * 硬取消前的核对：PROCESSLIST 里这个连接号存在、用户是导入用的账号、正在执行的语句以本次导入发出的某条语句开头。
+ * 经连接池查到的可能是另一台前端（ProxySQL、多 FE）上撞号的会话，任一条对不上都不 KILL。
+ */
+export function mysqlKillAllowed(row: ProcessRow | undefined, expect: { id: number; user: string; infoPrefixes: string[] }): boolean {
+  if (!row || !expect.user) return false
+  if (Number(row.ID) !== expect.id) return false
+  if (String(row.USER ?? '') !== expect.user) return false
+  if (row.INFO === null || row.INFO === undefined) return false
+  const info = String(row.INFO).trimStart()
+  return expect.infoPrefixes.some((p) => p.length > 0 && info.startsWith(p))
 }
 
 /**
@@ -516,6 +535,95 @@ export class MysqlDriver extends SqlDriver {
       }
     }
     return new MysqlSession(conn, this.pool, db || undefined, !!opts?.readonly && !this.isDoris)
+  }
+
+  /**
+   * 数据导入：新建一条独立连接。MySQL 用服务端预处理语句（execute）绑定参数；
+   * Doris / SelectDB 不一定支持服务端预处理，用 mysql2 的客户端转义（query），此时表名 / 列名里不能有问号。
+   */
+  async openWriter(database: string): Promise<WriteConnection> {
+    await this.detectEngine()
+    if (!this.isDoris && !this.engineKnown) {
+      throw new Error('无法识别数据库引擎（查询 @@version_comment 失败），为安全起见没有开始导入，请检查连接后重试。')
+    }
+    const doris = this.isDoris
+    const conn = await mysql.createConnection({ ...baseOptions(this.cfg), database: database || this.cfg.database || undefined })
+    conn.on('error', () => undefined)
+    let maxBatchBytes: number | undefined
+    let user = ''
+    try {
+      if (doris) {
+        // Doris / SelectDB：严格导入模式，坏值报错而不是写成 NULL；开不了就不导入
+        try {
+          await conn.query('SET enable_insert_strict = true')
+        } catch (e) {
+          throw new Error(`无法开启 ${this.engineLabel} 的严格导入模式（SET enable_insert_strict = true 失败：${errorMessage(e)}），为避免坏值被悄悄改写，没有开始导入。`)
+        }
+        // 客户端转义按默认的反斜杠规则：服务器开了 NO_BACKSLASH_ESCAPES 时不可靠
+        const mode = await queryRows<{ m: string | null }>(conn, 'SELECT @@sql_mode AS m')
+        if (/NO_BACKSLASH_ESCAPES/i.test(String(mode[0]?.m ?? ''))) {
+          throw new Error(`${this.engineLabel} 的 sql_mode 含 NO_BACKSLASH_ESCAPES，导入使用的客户端转义在这种模式下不可靠，已拒绝导入。`)
+        }
+      } else {
+        // 严格模式：坏值（如把 abc 写进 INT）报错，不被悄悄改成 0 或截断
+        await conn.query("SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@sql_mode, ''), 'STRICT_ALL_TABLES')")
+      }
+      const packet = await queryRows<{ p: number | string | null }>(conn, 'SELECT @@max_allowed_packet AS p').catch(() => [])
+      const p = Number(packet[0]?.p)
+      if (Number.isFinite(p) && p > 0) maxBatchBytes = Math.floor(p / 2)
+      // 硬取消时核对 PROCESSLIST 用：登录用户名（PROCESSLIST.USER 不带主机部分）
+      const who = await queryRows<{ u: string | null }>(conn, "SELECT SUBSTRING_INDEX(USER(), '@', 1) AS u")
+      user = String(who[0]?.u ?? '')
+    } catch (e) {
+      await conn.end().catch(() => conn.destroy())
+      throw e
+    }
+    const pool = this.pool
+    return {
+      transactional: !doris,
+      maxBatchBytes,
+      async run(sql: string, params: unknown[] = []): Promise<number> {
+        if (params.length === 0) {
+          const [res] = await conn.query(sql)
+          return (res as ResultSetHeader).affectedRows ?? 0
+        }
+        if (doris) {
+          if (/`[^`]*\?[^`]*`/.test(sql)) throw new Error('表名或列名里有问号，导入到 Doris / SelectDB 时不支持')
+          const [res] = await conn.query(sql, params)
+          return (res as ResultSetHeader).affectedRows ?? 0
+        }
+        const [res] = await conn.execute(sql, params as never[])
+        return (res as ResultSetHeader).affectedRows ?? 0
+      },
+      isConnectionError: (e) => !!(e as { fatal?: boolean } | null)?.fatal,
+      async close(): Promise<void> {
+        await conn.end().catch(() => conn.destroy())
+      },
+      async destroy(expect?: { infoPrefixes: string[] }): Promise<void> {
+        const id = Number(conn.threadId)
+        conn.destroy()
+        // Doris / SelectDB 可能有多个 FE，连接号在别的 FE 上可能撞号：不做服务端 KILL，只断开
+        if (doris || !id || !expect?.infoPrefixes.length) return
+        // MySQL：经旁路连接核对这个连接号确实是本次导入（同一账号、正在执行本次导入的语句），核对上才 KILL
+        try {
+          const rows = await queryRows<ProcessRow>(pool, 'SELECT ID, USER, INFO FROM information_schema.PROCESSLIST WHERE ID = ?', [id])
+          if (mysqlKillAllowed(rows[0], { id, user, infoPrefixes: expect.infoPrefixes })) await pool.query(`KILL ${id}`)
+        } catch {
+          /* 核对或 KILL 失败：只断开 */
+        }
+      }
+    }
+  }
+
+  async tableEngine(database: string, table: string): Promise<string | null> {
+    await this.detectEngine()
+    if (this.isDoris) return null
+    const rows = await queryRows<{ e: string | null }>(
+      this.pool,
+      'SELECT ENGINE AS e FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?',
+      [database, table]
+    )
+    return rows[0]?.e ?? null
   }
 
   async close(): Promise<void> {

@@ -460,6 +460,23 @@ export interface AiInlineRequest {
    * 按这张表的结构和不超过 5 行样例数据输出 JSON，done 事件的 sql 字段即为 JSON 文本
    */
   annotate?: { schema?: string; table: string }
+  /**
+   * 数据导入向导的 AI 草稿：给出时忽略编辑器内容。发给模型的只有文件列名、不超过 5 行样例（主进程再截断一次）和目标表结构。
+   * - mapping：输出 {"文件列": "表字段" | null} 的 JSON；
+   * - create-table：输出一条 CREATE TABLE 语句，只放进编辑框由用户确认。
+   */
+  importAssist?: ImportAssistRequest
+}
+
+export interface ImportAssistRequest {
+  kind: 'mapping' | 'create-table'
+  schema?: string
+  table: string
+  fileColumns: string[]
+  /** 样例行（与 fileColumns 对齐），最多 5 行 */
+  samples: (string | null)[][]
+  /** create-table：按样例推断的类型，与 fileColumns 对齐 */
+  inferredTypes?: string[]
 }
 
 export type AiEvent =
@@ -582,3 +599,113 @@ export interface ExplainResponse {
   raw: string
   durationMs: number
 }
+
+// ---------------- 数据导入（CSV / JSON） ----------------
+
+export type ImportFormat = 'csv' | 'json'
+export type ImportEncoding = 'utf-8' | 'gbk'
+export type ImportErrorMode = 'rollback' | 'skip'
+
+/** 通过主进程的打开文件对话框选中的文件；之后只用 token 指代，界面拿不到也传不了任意路径 */
+export interface ImportFileInfo {
+  token: string
+  name: string
+  size: number
+}
+
+export interface ImportParseOptions {
+  format: ImportFormat
+  encoding: ImportEncoding
+  /** CSV 分隔符：逗号、分号或制表符 */
+  delimiter: ',' | ';' | '\t'
+  /** CSV 第一行是否为表头 */
+  hasHeader: boolean
+}
+
+export interface ImportPreviewRequest extends Partial<ImportParseOptions> {
+  token: string
+  /** 导入到已有表时给出：预览结果顺带返回这张表是否支持事务（MySQL 按存储引擎判断） */
+  target?: TableRef
+}
+
+export interface ImportPreview extends ImportParseOptions {
+  token: string
+  name: string
+  size: number
+  /** 文件列名（CSV 无表头时为 column_1…；JSON 为预览行里出现过的键） */
+  columns: string[]
+  /** 前 50 行（值转成文本展示；嵌套对象为 JSON 文本） */
+  rows: (string | null)[][]
+  /** 每行的起始行号 */
+  lines: number[]
+  /** 按预览行推断的列类型（新建表用） */
+  kinds: Array<'integer' | 'decimal' | 'boolean' | 'date' | 'datetime' | 'text'>
+  /** JSON 的布局：对象数组或每行一个对象 */
+  jsonLayout?: 'array' | 'ndjson'
+  /** 预览是否已读完整个文件 */
+  complete: boolean
+  /** 目标表的存储引擎（只有 MySQL 有） */
+  targetEngine?: string
+  /** 目标表是否支持事务；false 时不能「整体回滚」，「跳过出错的行」会逐行写入（存储引擎查不到时也为 false，且没有 targetEngine） */
+  targetTransactional?: boolean
+}
+
+export interface ImportColumnMapping {
+  /** 文件列序号（对应 ImportPreview.columns） */
+  source: number
+  /** 表字段名 */
+  target: string
+}
+
+export interface ImportStartRequest {
+  token: string
+  parse: ImportParseOptions
+  /** 预览给出的文件列名（JSON 按这些键取值） */
+  fileColumns: string[]
+  /** 目标表；导入为新表时是用户填写的表名 */
+  target: TableRef
+  mapping: ImportColumnMapping[]
+  /** 空字符串当作 NULL */
+  emptyAsNull: boolean
+  /** 出错时整体回滚，还是跳过出错的行（按批提交）；Doris / SelectDB 只支持 skip */
+  onError: ImportErrorMode
+  /** 每批行数（会按列数自动降到数据库参数个数上限以内） */
+  batchSize: number
+  /** 导入为新表：用户在编辑框里确认的建表语句（只接受一条 CREATE TABLE） */
+  createTableSql?: string
+}
+
+export interface ImportRowError {
+  /** 文件里的行号（CSV 按物理行，引号内换行的记录用起始行号） */
+  line: number
+  message: string
+}
+
+export interface ImportProgress {
+  /** preparing：读取表结构、检查存储引擎、打开写连接（还没有写入）；importing：建表与写入 */
+  phase?: 'preparing' | 'importing'
+  /** 已读取的数据行数 */
+  processed: number
+  /** 已写入的行数（整体回滚模式下提交前不算最终结果） */
+  inserted: number
+  skipped: number
+  bytesRead: number
+  totalBytes: number
+}
+
+export interface ImportResult extends ImportProgress {
+  status: 'done' | 'failed' | 'cancelled'
+  mode: ImportErrorMode
+  /** 前 20 条错误 */
+  errors: ImportRowError[]
+  message: string
+  /** 导入为新表时表是否已创建（失败 / 取消时表保留但没有数据） */
+  tableCreated: boolean
+  /** 硬取消时正在写入、结果未知的行数（只在「跳过出错的行」模式下出现） */
+  unknownRows?: number
+  durationMs: number
+}
+
+export type ImportEvent =
+  | { jobId: string; type: 'progress'; progress: ImportProgress }
+  | { jobId: string; type: 'done'; result: ImportResult }

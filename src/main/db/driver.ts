@@ -52,12 +52,40 @@ export interface Driver {
    * Doris / SelectDB 没有只读事务，Elasticsearch / Redis 没有对应机制，这几种只靠语句检查。
    */
   openSession(database?: string, opts?: SessionOptions): Promise<Session>
+  /**
+   * 数据导入用的独占写连接：每次新建一条连接（不占用查询会话，也不从连接池借），用完由调用方关闭。
+   * 只有 SQL 类驱动提供；只读连接的拦截在 ImportService 入口（ConnectionManager.assertWritable）。
+   */
+  openWriter?(database: string): Promise<WriteConnection>
+  /** MySQL：表的存储引擎（information_schema.TABLES.ENGINE）；其他数据库不提供，Doris / SelectDB 返回 null */
+  tableEngine?(database: string, table: string): Promise<string | null>
   defaultDatabase(): string | undefined
   close(): Promise<void>
 }
 
 export interface SessionOptions {
   readonly?: boolean
+}
+
+/** 数据导入的写连接 */
+export interface WriteConnection {
+  /** 是否支持多语句事务（Doris / SelectDB 为 false，只能按批提交） */
+  readonly transactional: boolean
+  /** 执行一条语句，值全部走参数绑定（PostgreSQL 用 $n，其余用 ?），返回影响行数 */
+  run(sql: string, params?: unknown[]): Promise<number>
+  /** 语句出错后判断：是连接断开（应中止导入），还是这条语句的数据错误 */
+  isConnectionError(e: unknown): boolean
+  /** 一批值的字节数上限（MySQL 为 max_allowed_packet 的一半）；不提供时用默认常量 */
+  readonly maxBatchBytes?: number
+  close(): Promise<void>
+  /**
+   * 硬取消：语句迟迟不返回时调用。先销毁本地套接字；再在服务端结束这条连接（MySQL 的 KILL、PostgreSQL 的
+   * pg_terminate_backend），但只在核对过「确实是本次导入的那条连接」后才做（见 mysqlKillAllowed / pgTerminateAllowed），
+   * 核对不上就只断开。Doris / SelectDB 一律不做服务端 KILL。未提交的事务由数据库回滚。调用后不要再 close。
+   * infoPrefixes：MySQL 核对用，本次导入可能正在执行的语句开头（INSERT INTO 目标表、事务控制语句等）。
+   * 返回的 Promise 在服务端终止完成（或决定不终止）后结束，不会 reject。
+   */
+  destroy(expect?: { infoPrefixes: string[] }): Promise<void>
 }
 
 // ---------------- 值归一化 ----------------
@@ -181,6 +209,7 @@ export abstract class SqlDriver implements Driver {
   abstract schemaSnapshot(database: string): Promise<SchemaSnapshot>
   abstract runReadonly(database: string, text: string, maxRows: number): Promise<ResultSet>
   abstract openSession(database?: string, opts?: SessionOptions): Promise<Session>
+  abstract openWriter(database: string): Promise<WriteConnection>
   abstract defaultDatabase(): string | undefined
   abstract close(): Promise<void>
   /** 运行一条已生成好的 SELECT（表数据浏览） */
