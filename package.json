@@ -15,6 +15,7 @@
     "dist:dir": "electron-vite build && electron-builder --mac --dir",
     "postinstall": "install-electron",
     "test:e2e": "electron-vite build && node e2e/smoke.mjs",
+    "icon": "electron scripts/make-icon.mjs",
     "sample:sqlite": "node scripts/make-sample-sqlite.mjs",
     "sample:seed": "node scripts/seed-samples.mjs"
   },

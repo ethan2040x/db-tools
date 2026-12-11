@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#27325a"/>
+      <stop offset="1" stop-color="#0c1022"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.72" cy="0.24" r="0.6">
+      <stop offset="0" stop-color="#7a3ff2" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#7a3ff2" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="side" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#0a64d8"/>
+      <stop offset="0.5" stop-color="#2f8cff"/>
+      <stop offset="1" stop-color="#0a4fb4"/>
+    </linearGradient>
+    <linearGradient id="top" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#a9d4ff"/>
+      <stop offset="1" stop-color="#4aa0ff"/>
+    </linearGradient>
+    <linearGradient id="spark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#cdb4ff"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000" flood-opacity="0.3"/>
+    </filter>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000" flood-opacity="0.35"/>
+    </filter>
+    <clipPath id="plate"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+  </defs>
+
+  <!-- macOS 图标底板：1024 画布内 824 圆角矩形 -->
+  <g filter="url(#shadow)">
+    <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  </g>
+  <g clip-path="url(#plate)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#glow)"/>
+    <rect x="101.500" y="101.500" width="821" height="821" rx="183.500" fill="none" stroke="#fff" stroke-opacity="0.1" stroke-width="3"/>
+  </g>
+
+  <!-- 数据库：三层圆盘 -->
+  <g filter="url(#soft)">
+    <g id="disk3">
+      <path d="M302 632 V712 A210 70 0 0 0 722 712 V632 A210 70 0 0 0 302 632 Z" fill="url(#side)"/>
+      <ellipse cx="512" cy="632" rx="210" ry="70" fill="url(#top)"/>
+    </g>
+    <g id="disk2">
+      <path d="M302 492 V572 A210 70 0 0 0 722 572 V492 A210 70 0 0 0 302 492 Z" fill="url(#side)"/>
+      <ellipse cx="512" cy="492" rx="210" ry="70" fill="url(#top)"/>
+    </g>
+    <g id="disk1">
+      <path d="M302 352 V432 A210 70 0 0 0 722 432 V352 A210 70 0 0 0 302 352 Z" fill="url(#side)"/>
+      <ellipse cx="512" cy="352" rx="210" ry="70" fill="url(#top)"/>
+    </g>
+  </g>
+
+  <!-- AI 星芒 -->
+  <g filter="url(#soft)">
+    <path d="M700 172 Q716 284 828 300 Q716 316 700 428 Q684 316 572 300 Q684 284 700 172 Z" fill="url(#spark)"/>
+    <path d="M806 396 Q813 443 860 450 Q813 457 806 504 Q799 457 752 450 Q799 443 806 396 Z" fill="url(#spark)"/>
+  </g>
+</svg>
