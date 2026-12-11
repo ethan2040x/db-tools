@@ -732,6 +732,8 @@ export interface MenuItemSpec {
   type?: 'separator'
   enabled?: boolean
   accelerator?: string
+  /** 系统编辑动作（剪切 / 拷贝 / 粘贴 / 全选），由 Electron 作用于当前获得焦点的输入区域 */
+  role?: 'cut' | 'copy' | 'paste' | 'selectAll'
 }
 
 /** 查看执行计划（查询页「执行计划」按钮） */

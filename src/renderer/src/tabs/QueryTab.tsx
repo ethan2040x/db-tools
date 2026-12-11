@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Prec, keymap, type EditorView } from '@uiw/react-codemirror'
+import { EditorSelection, EditorView, Prec, keymap } from '@uiw/react-codemirror'
 import { format as formatSql } from 'sql-formatter'
 import {
   AlignLeft,
@@ -95,6 +95,8 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
   const [snippetsKey, setSnippetsKey] = useState(0)
   const [editorHeight, setEditorHeight] = useState<number | null>(null)
   const [dirty, setDirty] = useState(false)
+  /** 编辑器里是否有选区：有选区时「运行」只执行选中内容，按钮文案随之变化 */
+  const [hasSelection, setHasSelection] = useState(false)
   /** 结果区的视图：表格、图表，或 Elasticsearch 的原始 JSON */
   const [resultView, setResultView] = useState<'grid' | 'chart' | 'json'>('grid')
   const showJson = resultView === 'json'
@@ -169,8 +171,14 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
 
   // ---------- 执行 ----------
 
+  /**
+   * 执行模式：
+   * - auto：有选区执行选中内容，否则执行全部（⌘↩）
+   * - current：有选区执行选中内容，否则执行光标所在语句（⇧⌘↩）
+   * - all：忽略选区，执行编辑器里的全部内容
+   */
   const run = useCallback(
-    async (mode: 'all' | 'current') => {
+    async (mode: 'auto' | 'current' | 'all') => {
       const t = latest.current.tab
       if (!t.connectionId) {
         toast('请先在工具栏选择一个连接', 'error')
@@ -181,8 +189,8 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
       let text = doc
       if (view) {
         const sel = view.state.selection.main
-        if (mode === 'current') text = (isEs ? esRequestAt(doc, sel.head)?.text : isRedis ? redisCommandAt(doc, sel.head)?.text : statementAt(doc, sel.head, dialect)?.sql) ?? ''
-        else if (!sel.empty) text = view.state.sliceDoc(sel.from, sel.to)
+        if (mode !== 'all' && !sel.empty) text = view.state.sliceDoc(sel.from, sel.to)
+        else if (mode === 'current') text = (isEs ? esRequestAt(doc, sel.head)?.text : isRedis ? redisCommandAt(doc, sel.head)?.text : statementAt(doc, sel.head, dialect)?.sql) ?? ''
       }
       if (!text.trim()) return
       const c = useApp.getState().connections.find((x) => x.id === t.connectionId)
@@ -249,7 +257,7 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
     if (tab.autoRun && tab.connectionId) {
       updateTab(tab.id, { autoRun: false })
       // 等待编辑器挂载后再执行
-      setTimeout(() => void run('all'), 50)
+      setTimeout(() => void run('auto'), 50)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -436,7 +444,8 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
       replaceRange(inline.from, inline.from, prefix + text)
     }
     setInline(INLINE_CLOSED)
-    if (andRun) setTimeout(() => void run('all'), 0)
+    // 接受后插入的 SQL 处于选中状态，auto 模式只执行这段
+    if (andRun) setTimeout(() => void run('auto'), 0)
   }
 
   const askAi = (kind: 'explain' | 'optimize' | 'fix', result?: StatementResult) => {
@@ -468,8 +477,9 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
 
   const handlers = useRef<Record<string, (payload?: unknown) => void>>({})
   handlers.current = {
-    run: () => void run('all'),
+    run: () => void run('auto'),
     'run-current': () => void run('current'),
+    'run-all': () => void run('all'),
     stop: () => void stop(),
     format,
     'ai-inline': openInline,
@@ -488,7 +498,10 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
           { key: 'Shift-Mod-Enter', run: () => (handlers.current['run-current'](), true) },
           { key: 'Mod-k', run: () => (handlers.current['ai-inline'](), true) }
         ])
-      )
+      ),
+      EditorView.updateListener.of((u) => {
+        if (u.selectionSet || u.docChanged) setHasSelection(!u.state.selection.main.empty)
+      })
     ],
     []
   )
@@ -501,6 +514,47 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
       }),
     [active]
   )
+
+  // ---------- 编辑器右键菜单 ----------
+
+  /** 右键按下前的选区：macOS 上右键会把光标处的单词选中，弹菜单前要还原 */
+  const selBeforeMenu = useRef<EditorSelection | null>(null)
+
+  const onEditorMouseDown = (e: React.MouseEvent) => {
+    if (e.button === 2) selBeforeMenu.current = viewRef.current?.state.selection ?? null
+  }
+
+  const onEditorContextMenu = async (e: React.MouseEvent) => {
+    const view = viewRef.current
+    // 内联 AI 输入框等编辑器以外的区域保留系统默认行为
+    if (!view || !view.dom.contains(e.target as Node)) return
+    e.preventDefault()
+    // 在原选区内右键：保留选区；在选区外右键：光标移到点击处，「运行当前语句」以此为准
+    const saved = selBeforeMenu.current ?? view.state.selection
+    selBeforeMenu.current = null
+    const pos = view.posAtCoords({ x: e.clientX, y: e.clientY })
+    const main = saved.main
+    const keep = !main.empty && pos != null && pos >= main.from && pos <= main.to
+    view.dispatch({ selection: keep || pos == null ? saved : EditorSelection.cursor(pos) })
+    view.focus()
+    const selected = !view.state.selection.main.empty
+    const unit = isEs ? '请求' : isRedis ? '命令' : '语句'
+    const choice = await api.ui.contextMenu([
+      ...(selected ? [{ id: 'run', label: '运行选中内容', accelerator: 'Cmd+Enter', enabled: !running }] : []),
+      { id: 'run-current', label: `运行当前${unit}`, accelerator: selected ? undefined : 'Shift+Cmd+Enter', enabled: !running && !selected },
+      { id: 'run-all', label: '运行全部', accelerator: selected ? undefined : 'Cmd+Enter', enabled: !running },
+      { type: 'separator' },
+      { role: 'cut', label: '剪切', enabled: selected },
+      { role: 'copy', label: '拷贝', enabled: selected },
+      { role: 'paste', label: '粘贴' },
+      { type: 'separator' },
+      { id: 'format', label: selected ? '格式化选中内容' : '格式化', accelerator: 'Shift+Alt+F' },
+      ...(explainable.ok ? [{ id: 'explain', label: '查看执行计划', enabled: !running }] : []),
+      { id: 'ai-explain', label: tx('AI 解释 SQL'), accelerator: 'Shift+Cmd+E' }
+    ])
+    if (choice === 'explain') void explain()
+    else if (choice) handlers.current[choice]?.()
+  }
 
   // ---------- 布局 ----------
 
@@ -590,11 +644,23 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
             <Square size={13} /> 停止
           </button>
         ) : (
-          <button className="btn primary" onClick={() => void run('all')} title="运行选中内容或全部 (⌘↩)">
-            <Play size={13} /> 运行
+          <button
+            className="btn primary"
+            // 不抢编辑器焦点，选区高亮保持不变
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => void run('auto')}
+            title={hasSelection ? '运行选中内容 (⌘↩)' : '运行全部 (⌘↩)；选中一段后只运行选中内容'}
+          >
+            <Play size={13} /> {hasSelection ? '运行选中' : '运行'}
           </button>
         )}
-        <button className="icon-btn" onClick={() => void run('current')} disabled={running} title="运行光标所在语句 (⇧⌘↩)">
+        <button
+          className="icon-btn"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => void run('current')}
+          disabled={running}
+          title={hasSelection ? '运行选中内容 (⇧⌘↩)' : '运行光标所在语句 (⇧⌘↩)'}
+        >
           <PlaySquare size={15} />
         </button>
         <button className="icon-btn" onClick={format} title="格式化 (⇧⌥F)">
@@ -654,7 +720,12 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
       </div>
 
       <div ref={bodyRef} style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-        <div className="editor-wrap" style={editorHeight ? { height: editorHeight, flex: 'none' } : { flex: '0 0 42%' }}>
+        <div
+          className="editor-wrap"
+          style={editorHeight ? { height: editorHeight, flex: 'none' } : { flex: '0 0 42%' }}
+          onMouseDownCapture={onEditorMouseDown}
+          onContextMenu={(e) => void onEditorContextMenu(e)}
+        >
           <SqlEditor
             value={sql}
             onChange={(v) => {
@@ -794,7 +865,7 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
               )}
               {!running && !results && (
                 <div className="faint" style={{ lineHeight: 1.8 }}>
-                  按 <span className="kbd">⌘↩</span> 运行，<span className="kbd">⌘K</span> {tx('让 AI 根据表结构写 SQL。')}
+                  按 <span className="kbd">⌘↩</span> 运行（有选区时只运行选中内容），<span className="kbd">⌘K</span> {tx('让 AI 根据表结构写 SQL。')}
                   {isRedis && (
                     <>
                       <br />

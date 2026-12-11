@@ -211,7 +211,9 @@ export function registerIpc({ store, manager, ai, conversations, mcp, imports, i
       const template: MenuItemConstructorOptions[] = items.map((it) =>
         it.type === 'separator'
           ? { type: 'separator' }
-          : { label: it.label, enabled: it.enabled !== false, accelerator: it.accelerator, click: () => (chosen = it.id ?? null) }
+          : it.role
+            ? { role: it.role, label: it.label, enabled: it.enabled !== false }
+            : { label: it.label, enabled: it.enabled !== false, accelerator: it.accelerator, click: () => (chosen = it.id ?? null) }
       )
       const menu = Menu.buildFromTemplate(template)
       menu.popup({ window: focusedWindow(), callback: () => setTimeout(() => resolve(chosen), 0) })

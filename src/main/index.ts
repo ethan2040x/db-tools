@@ -88,8 +88,9 @@ function buildMenu(): void {
     {
       label: '查询',
       submenu: [
-        { label: '运行', accelerator: 'Cmd+Enter', click: command('run') },
-        { label: '运行当前语句', accelerator: 'Shift+Cmd+Enter', click: command('run-current') },
+        { label: '运行选中内容或全部', accelerator: 'Cmd+Enter', click: command('run') },
+        { label: '运行选中内容或当前语句', accelerator: 'Shift+Cmd+Enter', click: command('run-current') },
+        { label: '运行全部', click: command('run-all') },
         { label: '停止', accelerator: 'Cmd+.', click: command('stop') },
         { type: 'separator' },
         { label: '格式化 SQL', accelerator: 'Shift+Alt+F', click: command('format') },
