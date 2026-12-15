@@ -97,6 +97,7 @@ const api: DbToolsApi = {
     inline: (req) => call('ai:inline', req),
     cancelInline: (id) => call('ai:cancelInline', id),
     agentModels: () => call('ai:agentModels'),
+    inspectContextFiles: (paths) => call('ai:inspectContextFiles', paths),
     onEvent: (cb) => subscribe<AiEvent>('ai:event', cb),
     onInline: (cb) => subscribe<AiInlineEvent>('ai:inline', cb)
   },

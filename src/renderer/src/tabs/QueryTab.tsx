@@ -37,6 +37,7 @@ import { registerContext, useApp, type Tab } from '../store'
 import { useChat } from '../chat'
 import { SqlEditor } from '../components/SqlEditor'
 import { DataGrid } from '../components/DataGrid'
+import { GridSearchBox, useGridSearch } from '../components/GridSearchBox'
 import { ProdBadge } from '../components/EnvBadge'
 import { QueryLibrary, SnippetDialog, newSnippetDraft, type SnippetDraft } from '../components/QueryLibrary'
 import { ResultChart } from '../components/ResultChart'
@@ -587,6 +588,13 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
     [results]
   )
   const current = typeof activeResult === 'number' ? results?.[activeResult] : undefined
+  /** 当前显示的是结果表格（不是图表、JSON、信息或执行计划） */
+  const gridShown =
+    !!current?.resultSet &&
+    !(showJson && current.resultSet.raw) &&
+    !(current.resultSet.columns.length === 0 && current.resultSet.raw) &&
+    resultView !== 'chart'
+  const gridSearch = useGridSearch()
 
   const exportResult = async (kind: 'csv' | 'json') => {
     const rs = current?.resultSet
@@ -816,6 +824,7 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
               </span>
             ))}
             <span style={{ flex: 1 }} />
+            {gridShown && <GridSearchBox state={gridSearch} />}
             {current?.resultSet && activeResult !== 'messages' && (current.resultSet.columns.length > 0 || current.resultSet.raw) && (
               <div className="segmented result-view" style={{ marginRight: 6 }}>
                 {current.resultSet.columns.length > 0 && (
@@ -923,7 +932,13 @@ export function QueryTab({ tab, active }: { tab: Tab; active: boolean }) {
           ) : resultView === 'chart' ? (
             <ResultChart key={activeResult} resultSet={current.resultSet} />
           ) : (
-            <DataGrid key={activeResult} columns={current.resultSet.columns} rows={current.resultSet.rows} />
+            <DataGrid
+              key={activeResult}
+              columns={current.resultSet.columns}
+              rows={current.resultSet.rows}
+              search={gridSearch.grid}
+              onFind={gridSearch.focus}
+            />
           )}
           <div className="statusbar">
             <span className="grow">

@@ -5,13 +5,14 @@ import { api } from '../lib/api'
 import { errMsg, toast } from '../lib/util'
 import { useApp } from '../store'
 import { useChat } from '../chat'
+import { AgentContextSettings } from './AgentContextSettings'
 
 export function SettingsDialog() {
   const open = useApp((s) => s.settingsOpen)
   const setOpen = useApp((s) => s.setSettingsOpen)
   const settings = useApp((s) => s.settings)
   const setSettings = useApp((s) => s.setSettings)
-  const [tab, setTab] = useState<'ai' | 'mcp' | 'general'>('ai')
+  const [tab, setTab] = useState<'ai' | 'context' | 'mcp' | 'general'>('ai')
   const [draft, setDraft] = useState<SettingsPublic | null>(null)
   const [apiKey, setApiKey] = useState('')
   const [clearKey, setClearKey] = useState(false)
@@ -53,6 +54,8 @@ export function SettingsDialog() {
           proxy: ai.proxy.trim(),
           effort: ai.effort,
           confirmReadonly: ai.confirmReadonly,
+          instructions: ai.instructions,
+          contextFiles: ai.contextFiles,
           backend: ai.backend,
           agentKind: ai.agentKind,
           agents: ai.agents,
@@ -87,6 +90,9 @@ export function SettingsDialog() {
           <div className="segmented">
             <button className={tab === 'ai' ? 'on' : ''} onClick={() => setTab('ai')}>
               AI
+            </button>
+            <button className={tab === 'context' ? 'on' : ''} onClick={() => setTab('context')}>
+              上下文
             </button>
             <button className={tab === 'mcp' ? 'on' : ''} onClick={() => setTab('mcp')}>
               MCP 服务
@@ -311,6 +317,8 @@ export function SettingsDialog() {
                 {ai.backend === 'api' ? ' Anthropic 的 Claude API' : ` ${agent.label} 所使用的模型服务`}。AI 只能在只读事务中执行查询，不会修改你的数据；写操作只会以 SQL 的形式交给你确认后执行。
               </div>
             </>
+          ) : tab === 'context' ? (
+            <AgentContextSettings instructions={ai.instructions ?? ''} contextFiles={ai.contextFiles ?? []} onChange={(patch) => setAi(patch)} />
           ) : tab === 'mcp' ? (
             <>
               <div className="form-row">

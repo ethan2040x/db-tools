@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import type {
   AgentKind,
   AgentSettings,
@@ -68,6 +68,8 @@ interface StoredSettings {
     proxy: string
     effort: EffortSetting
     confirmReadonly: boolean
+    instructions: string
+    contextFiles: string[]
     backend: AiBackend
     agentKind: AgentKind
     agents: Record<AgentKind, AgentSettings>
@@ -89,6 +91,8 @@ const DEFAULT_SETTINGS: StoredSettings = {
     proxy: '',
     effort: 'medium',
     confirmReadonly: false,
+    instructions: '',
+    contextFiles: [],
     backend: 'api',
     agentKind: 'claude',
     agents: {
@@ -129,6 +133,9 @@ export class AppStore implements HostKeyStore {
       ai: { ...DEFAULT_SETTINGS.ai, ...(s.ai ?? {}), agents: mergeAgents(DEFAULT_SETTINGS.ai.agents, s.ai?.agents) },
       mcp: { ...DEFAULT_SETTINGS.mcp, ...(s.mcp ?? {}) }
     }
+    // 设置文件可能被手改过：上下文配置按规则清洗一遍
+    this.settings.ai.instructions = cleanInstructions(this.settings.ai.instructions)
+    this.settings.ai.contextFiles = cleanContextFiles(this.settings.ai.contextFiles)
     this.history = this.read<HistoryEntry[]>('history.json', [])
     this.knownHosts = this.read<Record<string, KnownHostRecord>>('known_hosts.json', {})
     this.annotations = this.readAnnotations()
@@ -461,6 +468,8 @@ export class AppStore implements HostKeyStore {
     if (update.ai) {
       const { apiKey, hasApiKey: _ignored, agents, ...rest } = update.ai
       this.settings.ai = { ...this.settings.ai, ...rest, agents: mergeAgents(this.settings.ai.agents, agents) }
+      if (rest.instructions !== undefined) this.settings.ai.instructions = cleanInstructions(rest.instructions)
+      if (rest.contextFiles !== undefined) this.settings.ai.contextFiles = cleanContextFiles(rest.contextFiles)
       if (apiKey === null || apiKey === '') delete this.settings.ai.apiKeyEnc
       else if (typeof apiKey === 'string') this.settings.ai.apiKeyEnc = this.codec.encrypt(apiKey.trim())
     }
@@ -524,6 +533,29 @@ function applyBinding(s: Snippet, input: SnippetInput): void {
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === 'object' && !Array.isArray(v)
+}
+
+/** Agent 上下文：补充指令的最大长度（字符） */
+export const MAX_INSTRUCTIONS_CHARS = 20_000
+/** Agent 上下文：最多配置的文件数 */
+export const MAX_CONTEXT_FILES = 20
+
+function cleanInstructions(v: unknown): string {
+  return typeof v === 'string' ? v.slice(0, MAX_INSTRUCTIONS_CHARS) : ''
+}
+
+/** 只保留绝对路径，去掉空白与重复，最多 MAX_CONTEXT_FILES 个 */
+function cleanContextFiles(v: unknown): string[] {
+  if (!Array.isArray(v)) return []
+  const out: string[] = []
+  for (const item of v) {
+    if (typeof item !== 'string') continue
+    const p = item.trim()
+    if (!p || !isAbsolute(p) || out.includes(p)) continue
+    out.push(p)
+    if (out.length >= MAX_CONTEXT_FILES) break
+  }
+  return out
 }
 
 function clamp(v: number, min: number, max: number): number {

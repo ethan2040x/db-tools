@@ -35,6 +35,7 @@ import type { SchemaLoader } from './db/schemaLoad'
 import { previewFile, type ImportFiles } from './db/importSource'
 import { errorMessage } from './db/driver'
 import { checkBinary } from './binary'
+import { inspectContextFiles } from './ai/userContext'
 import {
   CONNECTIONS_YAML_TEMPLATE,
   MAX_IMPORT_FILE_BYTES,
@@ -258,6 +259,7 @@ export function registerIpc({ store, manager, ai, conversations, mcp, imports, i
   })
   handle('ai:cancelInline', (id: string) => ai.cancelInline(id))
   handle('ai:agentModels', () => ai.agentModels())
+  handle('ai:inspectContextFiles', (paths: string[]) => inspectContextFiles(paths))
 
   // ---------- 原生界面 ----------
   handle('ui:contextMenu', (items: MenuItemSpec[]) => {

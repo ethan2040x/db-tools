@@ -27,6 +27,7 @@ import {
   agentPreamble
 } from './prompts'
 import { buildTestDataPrompt, gatherTestData } from './testData'
+import { withUserContext } from './userContext'
 import { SESSION_MCP_NAME, SessionMcp, type SessionMcpEndpoint } from '../mcp/session'
 import { DB_TOOL_DESCRIPTIONS, DB_TOOL_JSON_SCHEMAS, DB_TOOL_NAMES, type ToolTarget, formatTableDetail, runDbTool } from './tools'
 
@@ -384,13 +385,14 @@ export class AiService {
       }
     }
     const userText = await this.buildUserText(conv, req.context, req.text)
+    const system = await withUserContext(CHAT_SYSTEM_PROMPT, cfg)
     let result: AgentTurnResult
     let unbind: (() => void) | undefined
     try {
       if (kind === 'claude') {
         result = await runClaudeAgentTurn({
           cfg,
-          system: CHAT_SYSTEM_PROMPT,
+          system,
           userText,
           resume: conv.agentSessionId,
           cwd: this.agentWorkdir(),
@@ -408,7 +410,7 @@ export class AiService {
           confirmReadonly: cfg.confirmReadonly,
           waitForApproval: (id) => this.waitForApproval(id, abort)
         })
-        const prompt = conv.agentSessionId ? userText : `${agentPreamble(CHAT_SYSTEM_PROMPT, SESSION_MCP_NAME)}\n\n${userText}`
+        const prompt = conv.agentSessionId ? userText : `${agentPreamble(system, SESSION_MCP_NAME)}\n\n${userText}`
         if (kind === 'codex') {
           result = await runCodexTurn({
             cfg,
@@ -491,6 +493,8 @@ export class AiService {
     emit: ChatEmit
   ): Promise<void> {
     const tools = toolDefinitions(bundle.official)
+    // 整轮对话（含多次工具往返）用同一份系统提示，保持提示缓存命中
+    const system = await withUserContext(CHAT_SYSTEM_PROMPT, cfg)
     const usage: AiUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 }
     let retries = 0
 
@@ -501,7 +505,7 @@ export class AiService {
           {
             model: cfg.model,
             max_tokens: 64000,
-            system: CHAT_SYSTEM_PROMPT,
+            system,
             tools,
             messages: conv.messages,
             thinking: { type: 'adaptive', display: 'summarized' },
@@ -620,7 +624,7 @@ export class AiService {
             : IMPORT_DDL_SYSTEM_PROMPT
           : req.annotate
             ? ANNOTATE_SYSTEM_PROMPT
-            : INLINE_SYSTEM_PROMPT
+            : await withUserContext(INLINE_SYSTEM_PROMPT, cfg)
       const text = req.testData
         ? await this.buildTestDataText(req.context, req.testData, req.instruction)
         : assist

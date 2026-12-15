@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ArrowDown, ArrowUp } from 'lucide-react'
 import type { CellValue, ResultColumn } from '@shared/types'
@@ -27,6 +27,30 @@ export interface DataGridProps {
   onSelectRows?: (rows: Set<number>) => void
   onCellContextMenu?: (rowIdx: number, colIdx: number) => void
   rowNumberOffset?: number
+  /** 搜索高亮：匹配的单元格加底色、匹配文字加 <mark>，并滚动到当前匹配项 */
+  search?: GridSearch
+  /** 表格获得焦点时按 ⌘F / Ctrl+F */
+  onFind?: () => void
+}
+
+export interface GridSearch {
+  query: string
+  /** 当前匹配项的序号（从 0 开始，按行优先、再按列的顺序） */
+  active: number
+  /** 匹配的单元格数量变化时回调 */
+  onCount?: (count: number) => void
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** 把文本按搜索词切开，匹配部分包在 <mark> 里（不区分大小写） */
+export function highlightText(text: string, re: RegExp | null): ReactNode {
+  if (!re) return text
+  const parts = text.split(re)
+  if (parts.length === 1) return text
+  return parts.map((p, i) => (i % 2 === 1 ? <mark key={i}>{p}</mark> : p))
 }
 
 function estimateWidths(columns: ResultColumn[], rows: CellValue[][]): number[] {
@@ -47,7 +71,7 @@ function display(v: CellValue): string {
 }
 
 export function DataGrid(props: DataGridProps) {
-  const { columns, rows, hiddenColumns, editable, rowClass, isModified, onEdit, sort, onSort, onCellContextMenu } = props
+  const { columns, rows, hiddenColumns, editable, rowClass, isModified, onEdit, sort, onSort, onCellContextMenu, search } = props
   const scrollRef = useRef<HTMLDivElement>(null)
   const [widths, setWidths] = useState<number[]>(() => estimateWidths(columns, rows))
   const [cell, setCell] = useState<{ r: number; c: number } | null>(null)
@@ -78,12 +102,63 @@ export function DataGrid(props: DataGridProps) {
     return { o, total: x }
   }, [visibleCols, widths])
 
+  // ---------- 搜索高亮 ----------
+  const query = search?.query.trim() ?? ''
+  const splitRe = useMemo(() => (query ? new RegExp(`(${escapeRegExp(query)})`, 'gi') : null), [query])
+  /** 匹配的单元格：按行优先排列；key = r * 列数 + c → 序号 */
+  const matches = useMemo(() => {
+    const list: { r: number; c: number }[] = []
+    const index = new Map<number, number>()
+    if (!query) return { list, index }
+    const needle = query.toLowerCase()
+    const n = columns.length
+    for (let r = 0; r < rows.length; r++) {
+      const row = rows[r]
+      for (const c of visibleCols) {
+        const v = row[c]
+        if (v === null || v === undefined) continue
+        if (display(v).toLowerCase().includes(needle)) {
+          index.set(r * n + c, list.length)
+          list.push({ r, c })
+        }
+      }
+    }
+    return { list, index }
+  }, [query, rows, visibleCols, columns.length])
+  const onCount = search?.onCount
+  useEffect(() => {
+    onCount?.(matches.list.length)
+  }, [matches, onCount])
+  const activeIdx = matches.list.length ? (((search?.active ?? 0) % matches.list.length) + matches.list.length) % matches.list.length : -1
+  const activeHit = activeIdx >= 0 ? matches.list[activeIdx] : undefined
+
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ROW_H,
     overscan: 16
   })
+
+  /** 把单元格滚动到可见区域；行位置自己算（虚拟列表不知道上面还有吸顶的表头） */
+  const ensureVisible = (r: number, c?: number) => {
+    const el = scrollRef.current
+    if (!el) return
+    const top = HEADER_H + r * ROW_H
+    if (top - HEADER_H < el.scrollTop) el.scrollTop = top - HEADER_H
+    else if (top + ROW_H > el.scrollTop + el.clientHeight) el.scrollTop = top + ROW_H - el.clientHeight
+    if (c === undefined) return
+    const left = offsets.o[c]
+    if (left === undefined) return
+    const w = widths[c] ?? 120
+    if (left - ROWNUM_W < el.scrollLeft) el.scrollLeft = Math.max(0, left - ROWNUM_W)
+    else if (left + w > el.scrollLeft + el.clientWidth) el.scrollLeft = left + w - el.clientWidth
+  }
+
+  // 当前匹配项变化时滚动到它
+  useEffect(() => {
+    if (activeHit) ensureVisible(activeHit.r, activeHit.c)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeHit?.r, activeHit?.c, query])
 
   const startResize = (e: MouseEvent, colIdx: number) => {
     e.preventDefault()
@@ -156,6 +231,11 @@ export function DataGrid(props: DataGridProps) {
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (editing) return
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f' && props.onFind) {
+      e.preventDefault()
+      props.onFind()
+      return
+    }
     if (!cell) return
     const pos = visibleCols.indexOf(cell.c)
     let next: { r: number; c: number } | null = null
@@ -171,7 +251,7 @@ export function DataGrid(props: DataGridProps) {
     if (next) {
       e.preventDefault()
       setCell(next)
-      virtualizer.scrollToIndex(next.r)
+      ensureVisible(next.r, next.c)
     }
   }
 
@@ -232,11 +312,13 @@ export function DataGrid(props: DataGridProps) {
               {visibleCols.map((i) => {
                 const v = row[i]
                 const selected = cell?.r === r && cell?.c === i
+                const hit = query ? matches.index.has(r * columns.length + i) : false
                 const classes = [
                   'grid-cell',
                   typeof v === 'number' || isNumericType(columns[i].type) ? 'num' : '',
                   selected ? 'selected' : '',
-                  isModified?.(r, i) ? 'modified' : ''
+                  isModified?.(r, i) ? 'modified' : '',
+                  hit ? (activeHit?.r === r && activeHit.c === i ? 'hit hit-current' : 'hit') : ''
                 ].join(' ')
                 return (
                   <div
@@ -254,7 +336,7 @@ export function DataGrid(props: DataGridProps) {
                       onCellContextMenu?.(r, i)
                     }}
                   >
-                    {v === null || v === undefined ? <span className="null">NULL</span> : display(v)}
+                    {v === null || v === undefined ? <span className="null">NULL</span> : hit ? highlightText(display(v), splitRe) : display(v)}
                   </div>
                 )
               })}

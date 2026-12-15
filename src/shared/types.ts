@@ -578,6 +578,21 @@ export interface AiSettingsPublic {
   effort: EffortSetting
   /** AI 助手执行只读查询前是否需要用户确认 */
   confirmReadonly: boolean
+  /** Agent 上下文：用户写的补充指令，随系统提示发给 AI（类似 AGENTS.md 的内容） */
+  instructions: string
+  /** Agent 上下文文件（例如 AGENTS.md）的绝对路径；每次对话时读取最新内容 */
+  contextFiles: string[]
+}
+
+/** Agent 上下文文件的状态（设置页展示用，不含内容） */
+export interface ContextFileInfo {
+  path: string
+  exists: boolean
+  /** 文件大小（字节）；不存在时为 0 */
+  size: number
+  /** 超过单个文件上限、只会发送前一部分 */
+  truncated: boolean
+  error?: string
 }
 
 export interface SettingsPublic {

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { createServer, type Server } from 'node:http'
-import { existsSync, mkdtempSync, readdirSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -407,6 +407,29 @@ describe('对话记录保存在本机', () => {
     expect(events.at(-1)).toMatchObject({ type: 'done', stopReason: 'aborted' })
     expect(readdirSync(historyDir)).toEqual([])
     expect(history.list()).toEqual([])
+  })
+})
+
+describe('Agent 上下文', () => {
+  it('补充指令与上下文文件附在对话和 ⌘K 的系统提示后面', async () => {
+    const file = join(dir, 'AGENTS.md')
+    writeFileSync(file, '订单金额单位是分')
+    config.instructions = '回答尽量简短'
+    config.contextFiles = [file]
+    queue.push({ blocks: [{ type: 'text', text: '好的' }], stop: 'end_turn' })
+    await service.chat({ conversationId: 'ctx1', text: '你好', context: ctx })
+    const chatSystem = requests[0].body.system as string
+    expect(chatSystem).toContain('数据库助手')
+    expect(chatSystem).toContain('<user_context>')
+    expect(chatSystem).toContain('回答尽量简短')
+    expect(chatSystem).toContain('订单金额单位是分')
+    expect(chatSystem.indexOf('数据库助手')).toBeLessThan(chatSystem.indexOf('<user_context>'))
+
+    queue.push({ blocks: [{ type: 'text', text: 'SELECT 1' }], stop: 'end_turn' })
+    await service.inline({ requestId: 'ctx-r1', instruction: '随便', context: { connectionId: connId, database: 'main' } })
+    const inlineSystem = requests[1].body.system as string
+    expect(inlineSystem).toContain('SQL 生成器')
+    expect(inlineSystem).toContain('订单金额单位是分')
   })
 })
 

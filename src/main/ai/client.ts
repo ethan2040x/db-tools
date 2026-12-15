@@ -11,6 +11,10 @@ export interface AiConfig {
   proxy: string
   effort: EffortSetting
   confirmReadonly: boolean
+  /** Agent 上下文：补充指令（类似 AGENTS.md 的内容） */
+  instructions?: string
+  /** Agent 上下文文件的绝对路径 */
+  contextFiles?: string[]
   /** api：用 API Key 直连；agent：驱动本机已登录的 agent */
   backend: AiBackend
   agentKind: AgentKind

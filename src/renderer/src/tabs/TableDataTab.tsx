@@ -8,6 +8,7 @@ import { errMsg, formatDuration, toTsv, toast } from '../lib/util'
 import { useApp, type Tab } from '../store'
 import { useChat } from '../chat'
 import { DataGrid } from '../components/DataGrid'
+import { GridSearchBox, useGridSearch } from '../components/GridSearchBox'
 import { ProdBadge } from '../components/EnvBadge'
 
 interface Pending {
@@ -280,6 +281,7 @@ export function TableDataTab({ tab }: { tab: Tab }) {
     )
   }
 
+  const gridSearch = useGridSearch()
   const totalPages = total !== null ? Math.max(1, Math.ceil(total / pageSize)) : null
   const changeCount = pending.edits.size + pending.deleted.size + pending.inserted.length
 
@@ -317,6 +319,7 @@ export function TableDataTab({ tab }: { tab: Tab }) {
         <button className="btn ai" onClick={askAiFilter} title="用自然语言描述筛选条件，或让 AI 分析这张表">
           <Sparkles size={13} /> {whereInput.trim() ? 'AI 写条件' : 'AI 分析'}
         </button>
+        {data && <GridSearchBox state={gridSearch} placeholder="在本页中搜索 (⌘F)" />}
         <ProdBadge conn={conn} />
       </div>
       {data && !editable && data.readonlyReason && (
@@ -347,6 +350,8 @@ export function TableDataTab({ tab }: { tab: Tab }) {
           rowClass={(r) => (r >= baseRows.length ? 'row-new' : pending.deleted.has(r) ? 'row-deleted' : undefined)}
           isModified={(r, c) => pending.edits.get(r)?.has(c) ?? false}
           onCellContextMenu={(r, c) => void onCellMenu(r, c)}
+          search={gridSearch.grid}
+          onFind={gridSearch.focus}
         />
       ) : (
         <div className="empty">{loading ? <Loader2 className="spin" /> : null}</div>

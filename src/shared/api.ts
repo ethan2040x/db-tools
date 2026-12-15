@@ -7,6 +7,7 @@ import type {
   AiInlineRequest,
   ApplyChangesRequest,
   ConnectionInfo,
+  ContextFileInfo,
   ConnectionInput,
   ConversationMeta,
   ConversationRecord,
@@ -146,6 +147,8 @@ export interface DbToolsApi {
     cancelInline(requestId: string): Promise<void>
     /** 建会话时 agent 实际返回的可用模型（目前只有 Antigravity）；还没建过会话的 agent 不在结果里 */
     agentModels(): Promise<Partial<Record<AgentKind, AgentChoice[]>>>
+    /** Agent 上下文文件的状态（是否存在、大小），不返回内容 */
+    inspectContextFiles(paths: string[]): Promise<ContextFileInfo[]>
     onEvent(cb: (e: AiEvent) => void): () => void
     onInline(cb: (e: AiInlineEvent) => void): () => void
   }

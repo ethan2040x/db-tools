@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { FileCode2, GitCompareArrows, PanelLeft, Plus, Settings, Sparkles, Table2, TableProperties, X, Database, Wand2, MessageSquareText } from 'lucide-react'
 import { api } from './lib/api'
 import { commands, errMsg, onToasts, toast, type Toast } from './lib/util'
@@ -17,23 +17,45 @@ import { TableDataTab } from './tabs/TableDataTab'
 import { StructureTab } from './tabs/StructureTab'
 import { SchemaDiffTab } from './tabs/SchemaDiffTab'
 
-function useDrag(initial: number, min: number, max: number, direction: 1 | -1) {
-  const [size, setSize] = useState(initial)
+function readStoredSize(key: string | undefined, fallback: number): number {
+  if (!key) return fallback
+  const v = Number(localStorage.getItem(key))
+  return Number.isFinite(v) && v > 0 ? v : fallback
+}
+
+/**
+ * 拖拽调整宽度。max 可以是函数（按当前布局动态计算上限）；传了 storageKey 时记住上次的宽度。
+ */
+function useDrag(initial: number, min: number, max: number | (() => number), direction: 1 | -1, storageKey?: string) {
+  const [size, setSize] = useState(() => readStoredSize(storageKey, initial))
   const start = (e: ReactMouseEvent) => {
     e.preventDefault()
     const startX = e.clientX
     const startSize = size
-    const move = (ev: MouseEvent) => setSize(Math.max(min, Math.min(max, startSize + direction * (ev.clientX - startX))))
+    const limit = typeof max === 'function' ? max() : max
+    let last = startSize
+    const move = (ev: MouseEvent) => {
+      last = Math.max(min, Math.min(Math.max(min, limit), startSize + direction * (ev.clientX - startX)))
+      setSize(last)
+    }
     const up = () => {
       window.removeEventListener('mousemove', move)
       window.removeEventListener('mouseup', up)
       document.body.style.cursor = ''
+      document.body.classList.remove('dragging')
+      if (storageKey) localStorage.setItem(storageKey, String(Math.round(last)))
     }
     document.body.style.cursor = 'col-resize'
+    // 拖动时禁止选中文字，也避免 iframe / 编辑器吞掉鼠标事件
+    document.body.classList.add('dragging')
     window.addEventListener('mousemove', move)
     window.addEventListener('mouseup', up)
   }
-  return [size, start] as const
+  const reset = () => {
+    setSize(initial)
+    if (storageKey) localStorage.removeItem(storageKey)
+  }
+  return [size, start, reset] as const
 }
 
 function TabIcon({ tab }: { tab: Tab }) {
@@ -158,7 +180,9 @@ export function App() {
   const sidebarOpen = useApp((s) => s.sidebarOpen)
   const aiOpen = useApp((s) => s.aiOpen)
   const [sidebarW, startSidebarDrag] = useDrag(264, 180, 480, 1)
-  const [aiW, startAiDrag] = useDrag(400, 300, 760, -1)
+  const workspaceRef = useRef<HTMLDivElement>(null)
+  // AI 助手面板宽度不设固定上限：最多可以拉到占满整个工作区（左侧编辑区可被压到 0）
+  const [aiW, startAiDrag, resetAiW] = useDrag(400, 280, () => (workspaceRef.current?.clientWidth ?? window.innerWidth) - 5, -1, 'ui.aiPanelWidth')
 
   useEffect(() => {
     useApp
@@ -239,7 +263,7 @@ export function App() {
             <Settings size={16} />
           </button>
         </div>
-        <div className="workspace">
+        <div className="workspace" ref={workspaceRef}>
           <div className="center">
             {tabs.length > 0 && <TabBar />}
             {tabs.length === 0 && <Welcome />}
@@ -254,8 +278,8 @@ export function App() {
           </div>
           {aiOpen && (
             <>
-              <div className="splitter-v" onMouseDown={startAiDrag} />
-              <div style={{ width: aiW, display: 'flex', flexShrink: 0 }}>
+              <div className="splitter-v" onMouseDown={startAiDrag} onDoubleClick={resetAiW} title="拖动调整宽度，双击恢复默认" />
+              <div style={{ width: aiW, minWidth: 280, display: 'flex', flexShrink: 1 }}>
                 <AiPanel />
               </div>
             </>
