@@ -7,6 +7,7 @@ import { AI_DOCK_LABEL, useApp, type Tab } from './store'
 import { useChat } from './chat'
 import { Sidebar } from './components/Sidebar'
 import { AiPanel } from './components/AiPanel'
+import { FindBar } from './components/FindBar'
 import { ConnectionDialog } from './components/ConnectionDialog'
 import { ConnectionImportDialog } from './components/ConnectionImportDialog'
 import { SettingsDialog } from './components/SettingsDialog'
@@ -331,6 +332,7 @@ export function App() {
       <SettingsDialog />
       <ImportDialog />
       <TestDataDialog />
+      <FindBar />
       <Toasts />
     </div>
   )

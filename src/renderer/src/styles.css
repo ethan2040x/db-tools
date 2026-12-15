@@ -2645,3 +2645,59 @@ body.dragging * {
   border-left: none;
   border-top: 1px solid var(--border);
 }
+
+/* ---------- 全局查找（⌘F） ---------- */
+
+/* 放在标题栏中间的空白处，不遮挡标签页和 AI 助手的标题栏；标题栏是窗口拖拽区，查找栏要排除在外 */
+.find-bar {
+  position: fixed;
+  top: 5px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 200;
+  -webkit-app-region: no-drag;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 4px 4px 10px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+  font-size: 12.5px;
+}
+.find-bar:focus-within {
+  border-color: var(--accent);
+}
+.find-bar input {
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  width: 200px;
+  padding: 3px 6px;
+}
+.find-bar .count {
+  color: var(--fg-faint);
+  font-variant-numeric: tabular-nums;
+  min-width: 44px;
+  text-align: right;
+  margin-right: 4px;
+  white-space: nowrap;
+}
+.find-bar .count.none {
+  color: var(--danger);
+}
+.find-bar .icon-btn {
+  width: 24px;
+  height: 24px;
+}
+::highlight(find-hit) {
+  background-color: #ffd60a;
+  color: #1d1d1f;
+}
+::highlight(find-current) {
+  background-color: #ff9500;
+  color: #ffffff;
+}
