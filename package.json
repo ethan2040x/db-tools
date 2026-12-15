@@ -24,7 +24,7 @@
     "@anthropic-ai/sdk": "1.19.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "ioredis": "6.1.1",
-    "mysql2": "3.26.5",
+    "mysql2": "3.27.0",
     "pg": "8.23.1",
     "ssh2": "1.17.0",
     "undici": "8.14.1",

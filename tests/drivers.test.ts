@@ -209,6 +209,17 @@ describe('各数据库特有行为', () => {
     expect(typeof price.results[0].resultSet!.rows[0][0]).toBe('string')
   })
 
+  it('MySQL：服务端开启 session_track_state_change 时 USE 不报 PROTOCOL_PACKET_OVERRUN', async () => {
+    if (!available.mysql) return
+    // 阿里云 RDS 等默认开启该跟踪；mysql2 3.26.x 把 OK 包里的状态变化值 '1' 当长度读，USE 会报 Malformed packet
+    const sessionId = 'my-track'
+    await manager.execute({ connectionId: ids.mysql, database: 'shop', sessionId, sql: 'SET SESSION session_track_state_change = ON' }, 10)
+    const res = await manager.execute({ connectionId: ids.mysql, database: 'shop', sessionId, sql: "USE analytics; SHOW VARIABLES LIKE 'version'" }, 10)
+    expect(res.results.map((r) => r.kind)).toEqual(['ok', 'rows'])
+    expect(res.database).toBe('analytics')
+    await manager.closeSession(sessionId)
+  })
+
   it('MySQL：只读事务下 DDL 由关键字白名单拦截（驱动层不负责）', async () => {
     const { checkReadonlySql } = await import('@shared/sql')
     expect(checkReadonlySql('DROP TABLE users', 'mysql').ok).toBe(false)
