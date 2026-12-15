@@ -189,6 +189,57 @@ export interface ConnectionInput {
   natMap?: string[]
 }
 
+// ---------------- 批量导入连接（YAML / Navicat） ----------------
+
+/** 导入来源：自定义 YAML 文件，或 Navicat「导出连接」得到的 .ncx 文件 */
+export type ConnectionImportSource = 'yaml' | 'navicat'
+
+/** 导入预览里的一项（不含任何密码明文） */
+export interface ConnectionImportItem {
+  /** 在文件里的序号（从 0 开始），导入时按它选择 */
+  index: number
+  name: string
+  /** 无法识别类型时为空 */
+  type?: DbType
+  /** 地址摘要：host:port、SQLite 文件、Cluster 节点或哨兵 */
+  target: string
+  user?: string
+  database?: string
+  env?: ConnectionEnv
+  readonly?: boolean
+  /** SSH 跳板机摘要 user@host:port；未启用时为空 */
+  ssh?: string
+  hasPassword: boolean
+  /** 有错误的项不能导入 */
+  errors: string[]
+  warnings: string[]
+  /** 已有同名连接时为它的 id */
+  existingId?: string
+}
+
+export interface ConnectionImportPreview {
+  /** 主进程登记的文件凭据，导入时只认它 */
+  token: string
+  source: ConnectionImportSource
+  fileName: string
+  items: ConnectionImportItem[]
+}
+
+/** 与已有连接同名时：跳过、覆盖已有连接，或改名后作为新连接导入 */
+export type ConnectionImportConflict = 'skip' | 'overwrite' | 'rename'
+
+export interface ConnectionImportRequest {
+  token: string
+  indexes: number[]
+  conflict: ConnectionImportConflict
+}
+
+export interface ConnectionImportResult {
+  created: string[]
+  updated: string[]
+  skipped: Array<{ name: string; reason: string }>
+}
+
 /** 发给渲染进程的连接信息（不含密码）。 */
 export interface ConnectionInfo {
   id: string

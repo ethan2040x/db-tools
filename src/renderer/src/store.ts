@@ -58,6 +58,8 @@ interface AppState {
   settingsOpen: boolean
   /** 数据导入向导（null 表示关闭） */
   importDialog: ImportTarget | null
+  /** 批量导入连接（YAML / Navicat）对话框 */
+  connectionImportOpen: boolean
   /** AI 生成测试数据对话框（null 表示关闭） */
   testDataDialog: TestDataDialogTarget | null
   /** 侧边栏刷新信号：key → 版本号 */
@@ -77,6 +79,7 @@ interface AppState {
   toggleSidebar(): void
   openConnectionDialog(editing?: ConnectionInfo): void
   closeConnectionDialog(): void
+  setConnectionImportOpen(open: boolean): void
   setSettingsOpen(open: boolean): void
   openImportDialog(target: ImportTarget): void
   closeImportDialog(): void
@@ -100,6 +103,7 @@ export const useApp = create<AppState>()((set, get) => ({
   connectionDialog: { open: false },
   settingsOpen: false,
   importDialog: null,
+  connectionImportOpen: false,
   testDataDialog: null,
   treeVersion: {},
 
@@ -208,6 +212,10 @@ export const useApp = create<AppState>()((set, get) => ({
 
   closeConnectionDialog() {
     set({ connectionDialog: { open: false } })
+  },
+
+  setConnectionImportOpen(open) {
+    set({ connectionImportOpen: open })
   },
 
   setSettingsOpen(open) {

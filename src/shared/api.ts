@@ -26,6 +26,9 @@ import type {
   ImportStartRequest,
   McpStatus,
   MenuItemSpec,
+  ConnectionImportPreview,
+  ConnectionImportRequest,
+  ConnectionImportResult,
   SchemaLoadProgress,
   SchemaLoadRequest,
   SchemaLoadResult,
@@ -52,6 +55,14 @@ export interface DbToolsApi {
     disconnect(id: string): Promise<void>
     /** 信任跳板机的新主机指纹（用户在连接对话框里确认后调用） */
     trustHostKey(host: string, port: number | undefined, fingerprint: string): Promise<void>
+    /** 选择 YAML / Navicat .ncx 文件并解析出预览（不含密码）；取消选择返回 null */
+    importChoose(): Promise<ConnectionImportPreview | null>
+    /** 导入预览里选中的项 */
+    importApply(req: ConnectionImportRequest): Promise<ConnectionImportResult>
+    /** 放弃导入：主进程丢弃解析结果 */
+    importDiscard(token: string): Promise<void>
+    /** 保存一份 YAML 模板；取消返回 null */
+    saveImportTemplate(): Promise<string | null>
   }
   db: {
     databases(connectionId: string): Promise<string[]>

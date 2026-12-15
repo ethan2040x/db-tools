@@ -1,9 +1,13 @@
 import { BrowserWindow, ClipboardItem, Menu, clipboard, dialog, ipcMain, nativeImage, nativeTheme, type MenuItemConstructorOptions } from 'electron'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, stat, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { basename } from 'node:path'
 import type {
   AiChatRequest,
   AiInlineRequest,
   ApplyChangesRequest,
+  ConnectionImportPreview,
+  ConnectionImportRequest,
   ConnectionInput,
   ConversationSaveInput,
   ExecuteRequest,
@@ -31,6 +35,14 @@ import type { SchemaLoader } from './db/schemaLoad'
 import { previewFile, type ImportFiles } from './db/importSource'
 import { errorMessage } from './db/driver'
 import { checkBinary } from './binary'
+import {
+  CONNECTIONS_YAML_TEMPLATE,
+  MAX_IMPORT_FILE_BYTES,
+  applyConnectionImport,
+  parseImportFile,
+  toPreviewItems,
+  type ImportCandidate
+} from './connImport'
 
 interface Deps {
   store: AppStore
@@ -77,6 +89,49 @@ export function registerIpc({ store, manager, ai, conversations, mcp, imports, i
   handle('connections:connect', (id: string) => manager.connect(id))
   handle('connections:disconnect', (id: string) => manager.disconnect(id))
   // 用户在连接对话框里确认后，信任跳板机的新指纹（替换 known_hosts.json 里的记录）
+  // 批量导入连接：文件只能经这里的对话框选择；解析结果（含密码明文）只留在主进程，界面拿到的预览不含密码。
+  // 同一时间只保留最近一次选择的文件，导入或放弃后立即丢弃
+  let pendingImport: { token: string; candidates: ImportCandidate[] } | null = null
+  handle('connections:importChoose', async (): Promise<ConnectionImportPreview | null> => {
+    const r = await dialog.showOpenDialog(focusedWindow()!, {
+      title: '选择要导入的连接文件',
+      filters: [
+        { name: '连接文件（YAML / Navicat）', extensions: ['yaml', 'yml', 'ncx'] },
+        { name: '所有文件', extensions: ['*'] }
+      ],
+      properties: ['openFile']
+    })
+    if (r.canceled || !r.filePaths[0]) return null
+    const path = r.filePaths[0]
+    if ((await stat(path)).size > MAX_IMPORT_FILE_BYTES) throw new Error('文件超过 2 MB，不像是连接配置文件')
+    const { source, candidates } = parseImportFile(basename(path), await readFile(path, 'utf8'))
+    pendingImport = { token: randomUUID(), candidates }
+    return { token: pendingImport.token, source, fileName: basename(path), items: toPreviewItems(candidates, store.listConnections()) }
+  })
+  handle('connections:importApply', async (req: ConnectionImportRequest) => {
+    if (!pendingImport || pendingImport.token !== req?.token) throw new Error('导入文件已失效，请重新选择')
+    const conflict = req.conflict === 'overwrite' || req.conflict === 'rename' ? req.conflict : 'skip'
+    const indexes = Array.isArray(req.indexes) ? req.indexes.filter((i) => Number.isInteger(i)) : []
+    const { candidates } = pendingImport
+    pendingImport = null
+    const { updatedIds, ...result } = applyConnectionImport(store, candidates, indexes, conflict)
+    // 被覆盖的连接配置变了：断开后下次使用时按新配置重连
+    await Promise.all(updatedIds.map((id) => manager.disconnect(id).catch(() => undefined)))
+    return result
+  })
+  handle('connections:importDiscard', (token: string) => {
+    if (pendingImport?.token === token) pendingImport = null
+  })
+  handle('connections:saveImportTemplate', async () => {
+    const r = await dialog.showSaveDialog(focusedWindow()!, {
+      title: '保存连接导入模板',
+      defaultPath: 'connections.yaml',
+      filters: [{ name: 'YAML', extensions: ['yaml', 'yml'] }]
+    })
+    if (r.canceled || !r.filePath) return null
+    await writeFile(r.filePath, CONNECTIONS_YAML_TEMPLATE, 'utf8')
+    return r.filePath
+  })
   handle('connections:trustHostKey', (host: string, port: number | undefined, fingerprint: string) => {
     if (!host?.trim() || !/^SHA256:[A-Za-z0-9+/]+$/.test(fingerprint)) throw new Error('主机或指纹格式不正确')
     store.setHostKey(host.trim(), port || SSH_DEFAULT_PORT, { fingerprint, addedAt: Date.now() })

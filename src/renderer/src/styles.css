@@ -2429,3 +2429,86 @@ button {
   color: var(--fg-muted);
   cursor: default;
 }
+
+/* ---------- 批量导入连接 ---------- */
+
+.conn-import-modal {
+  width: 600px;
+}
+.conn-import-modal.wide {
+  width: 880px;
+}
+.conn-import-sources {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.conn-import-source {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.conn-import-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 13px;
+}
+.conn-import-desc {
+  font-size: 12px;
+  line-height: 1.55;
+}
+.conn-import-template {
+  align-self: flex-start;
+}
+.conn-import-error {
+  border-radius: 6px;
+  border-bottom: none;
+}
+.conn-import-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 12.5px;
+}
+.conn-import-file {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 50%;
+}
+.conn-import-table {
+  max-height: 300px;
+}
+.conn-import-table table {
+  font-family: inherit;
+}
+.conn-import-table tr.invalid td {
+  color: var(--fg-faint);
+}
+.conn-import-table .ok {
+  color: var(--success);
+}
+.conn-import-issues {
+  max-height: 120px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.6;
+  user-select: text;
+}
+.conn-import-issues > div {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+.conn-import-issues svg {
+  flex: none;
+  transform: translateY(1px);
+}
+.warn-text {
+  color: var(--warning);
+}

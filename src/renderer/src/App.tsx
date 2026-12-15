@@ -8,6 +8,7 @@ import { useChat } from './chat'
 import { Sidebar } from './components/Sidebar'
 import { AiPanel } from './components/AiPanel'
 import { ConnectionDialog } from './components/ConnectionDialog'
+import { ConnectionImportDialog } from './components/ConnectionImportDialog'
 import { SettingsDialog } from './components/SettingsDialog'
 import { ImportDialog } from './components/ImportDialog'
 import { TestDataDialog } from './components/TestDataDialog'
@@ -125,7 +126,7 @@ function Welcome() {
         <span className="kbd">⌘↩</span>
         <span>运行（选中内容或全部）</span>
         <span className="kbd">⇧⌘↩</span>
-        <span>运行光标所在语句</span>
+        <span>运行选中内容或光标所在语句</span>
         <span className="kbd">⌘K</span>
         <span>AI 生成 / 改写 SQL</span>
         <span className="kbd">⇧⌘E</span>
@@ -174,6 +175,8 @@ export function App() {
       switch (cmd) {
         case 'new-connection':
           return s.openConnectionDialog()
+        case 'import-connections':
+          return s.setConnectionImportOpen(true)
         case 'new-query':
           return void s.openQuery()
         case 'settings':
@@ -260,6 +263,7 @@ export function App() {
         </div>
       </div>
       <ConnectionDialog />
+      <ConnectionImportDialog />
       <SettingsDialog />
       <ImportDialog />
       <TestDataDialog />

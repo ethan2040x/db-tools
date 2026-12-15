@@ -7,6 +7,9 @@ AI 驱动的 macOS 数据库管理工具。支持 MySQL、PostgreSQL、SQLite、
 **数据库**
 
 - 连接管理：新建、编辑、复制、删除、测试连接。密码用 macOS 钥匙串（`safeStorage`）加密后保存。环境、颜色、只读是连接上的可选字段，旧版本保存的连接无需迁移即可读取（视为未设置）。
+- 批量导入连接：侧边栏顶部的导入按钮，或「文件 → 导入连接…」。先预览（名称、类型、地址、用户、库、环境、SSH、是否带密码，以及每项的错误和提示；预览不含密码明文），勾选后导入。与已有连接同名时可选跳过、覆盖（文件里没写的密码保留原值）或改名导入。
+  - **YAML 文件**：顶层是列表，或写在 `connections:` 下；可选 `defaults:` 给每个连接设默认值（`ssh` 按字段合并），支持锚点和 `<<:` 合并。字段：`name`、`type`（mysql / postgres / sqlite / doris / selectdb / elasticsearch / redis，也认 mariadb、postgresql、pg、es 等别名）、`host`、`port`、`user`、`password`、`database`、`file`（SQLite，可用 `~`）、`ssl`、`env`（dev / test / staging / prod，生产默认只读）、`color`（预设色名或色值）、`readonly`、`auth_mode`（Elasticsearch）、`redis_mode` / `nodes` / `sentinels` / `master_name` / `sentinel_password` / `nat_map`（Redis），以及 `ssh: { host, port, user, auth: password | key | agent, password, private_key, passphrase }`。字段名不区分大小写，下划线和驼峰写法都认；所有值按文本读取，密码里的前导 0 不会丢。对话框里的「保存模板…」可以导出一份带注释的示例。
+  - **从 Navicat 迁移**：在 Navicat 中「文件 → 导出连接…」，勾选连接和「导出密码」，得到 `.ncx` 文件后在这里选择。支持 MySQL / MariaDB、PostgreSQL、SQLite、Redis 及其 SSH 隧道（密码或私钥）；Doris / SelectDB 在 Navicat 里按 MySQL 连接，导入后连接时自动识别。密码按 Navicat 12 及以后的格式解密；更早版本的密码解不开，会提示导入后补填。Oracle、SQL Server、MongoDB 等不支持的类型在预览里标为无法导入；Navicat 的 SSL 证书文件和 HTTP 隧道不导入。
 - SSH 隧道：MySQL / PostgreSQL / Doris / SelectDB / Elasticsearch / Redis 可以经跳板机连接只能内网访问的库（SQLite 不适用）。在连接对话框里勾选“通过 SSH 跳板机连接”，填跳板机、用户名和认证方式（密码 / 私钥文件 + 口令 / SSH agent，agent 使用环境变量 `SSH_AUTH_SOCK`）；上面的主机和端口按跳板机能访问到的地址填写，Elasticsearch 的完整 URL 会保留协议和路径。
   - 隧道只监听 `127.0.0.1` 的随机端口；一条已保存的连接对应一条隧道，连接池和查询会话共用。和 `ssh -L` 一样，隧道存续期间本机的其他进程也能连上这个端口：内网里没有设密码的 Redis / Elasticsearch 要留意。跳板机断开后自动清掉该连接的驱动和会话，下次使用时重连。“测试连接”会临时开一条隧道，测完关闭。
   - 主机指纹：首次连接时记下跳板机指纹（应用数据目录的 `known_hosts.json`），“测试连接”认证通过后也会记下；之后指纹变化会拒绝连接，且在发送密码之前就拒绝。在连接对话框里点“信任新指纹”并确认后才会替换。

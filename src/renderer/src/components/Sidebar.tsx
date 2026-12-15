@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { ChevronDown, ChevronRight, Database, Eye, Folder, FolderOpen, GitCompareArrows, Layers, Loader2, Plus, Search, Server, Table2 } from 'lucide-react'
+import { ChevronDown, ChevronRight, Database, Eye, Folder, FolderOpen, GitCompareArrows, Import, Layers, Loader2, Plus, Search, Server, Table2 } from 'lucide-react'
 import type { ConnectionInfo, DbObject, ObjectType } from '@shared/types'
 import { DB_TYPE_LABEL, ENV_LABEL, SINGLE_DB_NAME, connectionColor, effectiveDbType, isSingleDatabase, sqlDialect } from '@shared/types'
 import { api } from '../lib/api'
@@ -455,6 +455,7 @@ function ConnectionNode({ conn, filter }: { conn: ConnectionInfo; filter: string
 export function Sidebar() {
   const connections = useApp((s) => s.connections)
   const openConnectionDialog = useApp((s) => s.openConnectionDialog)
+  const setConnectionImportOpen = useApp((s) => s.setConnectionImportOpen)
   const [filter, setFilter] = useState('')
   return (
     <div className="sidebar">
@@ -462,6 +463,9 @@ export function Sidebar() {
         {/* 新建连接保持第一个按钮（界面流程脚本按 .sidebar-header .icon-btn 点它） */}
         <button className="icon-btn" title="新建连接 (⌘N)" onClick={() => openConnectionDialog()}>
           <Plus size={16} />
+        </button>
+        <button className="icon-btn conn-import-btn" title="导入连接：从 YAML 文件批量导入，或从 Navicat 迁移" onClick={() => setConnectionImportOpen(true)}>
+          <Import size={16} />
         </button>
         <button
           className="icon-btn"
@@ -479,7 +483,7 @@ export function Sidebar() {
         <div className="tree-section">连接</div>
         {connections.length === 0 && (
           <div className="tree-msg" style={{ padding: '4px 8px', whiteSpace: 'normal' }}>
-            还没有连接。点击右上角 + 新建 MySQL、PostgreSQL、SQLite、Doris、SelectDB 或 Elasticsearch 连接。
+            还没有连接。点击右上角 + 新建 MySQL、PostgreSQL、SQLite、Doris、SelectDB 或 Elasticsearch 连接，或用旁边的导入按钮从 YAML 文件、Navicat 批量导入。
           </div>
         )}
         {connections.map((c) => (

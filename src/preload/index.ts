@@ -25,7 +25,11 @@ const api: DbToolsApi = {
     test: (input) => call('connections:test', input),
     connect: (id) => call('connections:connect', id),
     disconnect: (id) => call('connections:disconnect', id),
-    trustHostKey: (host, port, fingerprint) => call('connections:trustHostKey', host, port, fingerprint)
+    trustHostKey: (host, port, fingerprint) => call('connections:trustHostKey', host, port, fingerprint),
+    importChoose: () => call('connections:importChoose'),
+    importApply: (req) => call('connections:importApply', req),
+    importDiscard: (token) => call('connections:importDiscard', token),
+    saveImportTemplate: () => call('connections:saveImportTemplate')
   },
   db: {
     databases: (id) => call('db:databases', id),
