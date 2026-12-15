@@ -53,6 +53,8 @@ interface AppState {
   activeTabId: string | null
   sidebarOpen: boolean
   aiOpen: boolean
+  /** AI 助手面板停靠的位置 */
+  aiDock: AiDock
   selection: TreeSelection
   connectionDialog: { open: boolean; editing?: ConnectionInfo }
   settingsOpen: boolean
@@ -76,6 +78,8 @@ interface AppState {
   setActive(id: string): void
   updateTab(id: string, patch: Partial<Tab>): void
   toggleAi(open?: boolean): void
+  /** 改变 AI 助手的停靠位置（同时打开面板），选择记在本机 */
+  setAiDock(dock: AiDock): void
   toggleSidebar(): void
   openConnectionDialog(editing?: ConnectionInfo): void
   closeConnectionDialog(): void
@@ -91,6 +95,16 @@ interface AppState {
 
 let queryCounter = 0
 
+export type AiDock = 'right' | 'bottom' | 'left'
+export const AI_DOCKS: AiDock[] = ['right', 'bottom', 'left']
+export const AI_DOCK_LABEL: Record<AiDock, string> = { right: '右侧', bottom: '底部', left: '左侧' }
+const AI_DOCK_KEY = 'ui.aiDock'
+
+function readAiDock(): AiDock {
+  const v = typeof localStorage === 'undefined' ? null : localStorage.getItem(AI_DOCK_KEY)
+  return AI_DOCKS.includes(v as AiDock) ? (v as AiDock) : 'right'
+}
+
 export const useApp = create<AppState>()((set, get) => ({
   connections: [],
   connected: {},
@@ -99,6 +113,7 @@ export const useApp = create<AppState>()((set, get) => ({
   activeTabId: null,
   sidebarOpen: true,
   aiOpen: true,
+  aiDock: readAiDock(),
   selection: {},
   connectionDialog: { open: false },
   settingsOpen: false,
@@ -200,6 +215,12 @@ export const useApp = create<AppState>()((set, get) => ({
 
   toggleAi(open) {
     set((s) => ({ aiOpen: open ?? !s.aiOpen }))
+  },
+
+  setAiDock(dock) {
+    if (!AI_DOCKS.includes(dock)) return
+    localStorage.setItem(AI_DOCK_KEY, dock)
+    set({ aiDock: dock, aiOpen: true })
   },
 
   toggleSidebar() {

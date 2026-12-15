@@ -23,12 +23,15 @@ import {
   X,
   XCircle,
   ListTree,
-  ChartColumn
+  ChartColumn,
+  PanelBottom,
+  PanelLeft,
+  PanelRight
 } from 'lucide-react'
 import { DB_TYPE_LABEL, effectiveDbType, isSingleDatabase, type ConversationMeta, type ConversationSearchHit } from '@shared/types'
 import { conversationToMarkdown, markdownFileName, type ExportConversation } from '@shared/chatExport'
 import { autoTitle, useChat, type ChatMessage, type ChatPart } from '../chat'
-import { activeQueryTabId, getAiContext, useApp } from '../store'
+import { AI_DOCKS, AI_DOCK_LABEL, activeQueryTabId, getAiContext, useApp, type AiDock } from '../store'
 import { api } from '../lib/api'
 import { commands, errMsg, highlightSql, toast } from '../lib/util'
 import { DataGrid } from './DataGrid'
@@ -335,6 +338,24 @@ async function exportMarkdown(c: ExportConversation): Promise<void> {
   if (path) toast(`已导出：${path}`, 'success')
 }
 
+const DOCK_ICON: Record<AiDock, typeof PanelRight> = { right: PanelRight, bottom: PanelBottom, left: PanelLeft }
+
+/** 标题栏的「布局」按钮：弹出菜单选择 AI 助手停靠在右侧、底部或左侧 */
+function DockButton() {
+  const dock = useApp((s) => s.aiDock)
+  const setDock = useApp((s) => s.setAiDock)
+  const Icon = DOCK_ICON[dock]
+  const choose = async () => {
+    const picked = await api.ui.contextMenu(AI_DOCKS.map((d) => ({ id: d, label: `停靠在${AI_DOCK_LABEL[d]}`, checked: d === dock })))
+    if (picked && AI_DOCKS.includes(picked as AiDock)) setDock(picked as AiDock)
+  }
+  return (
+    <button className="icon-btn" data-testid="ai-dock-btn" title={`布局：停靠在${AI_DOCK_LABEL[dock]}（点击切换）`} onClick={() => void choose()}>
+      <Icon size={15} />
+    </button>
+  )
+}
+
 export function AiPanel() {
   const messages = useChat((s) => s.messages)
   const busy = useChat((s) => s.busy)
@@ -475,6 +496,7 @@ export function AiPanel() {
         <button className="icon-btn" title="新对话" onClick={reset} disabled={messages.length === 0}>
           <Plus size={15} />
         </button>
+        <DockButton />
         <button className="icon-btn" title="关闭 (⌘L)" onClick={() => toggleAi(false)}>
           <X size={15} />
         </button>

@@ -105,6 +105,14 @@ function buildMenu(): void {
       label: '视图',
       submenu: [
         { label: 'AI 助手', accelerator: 'Cmd+L', click: command('toggle-ai') },
+        {
+          label: 'AI 助手位置',
+          submenu: [
+            { label: '右侧', click: command('ai-dock-right') },
+            { label: '底部', click: command('ai-dock-bottom') },
+            { label: '左侧', click: command('ai-dock-left') }
+          ]
+        },
         { label: '侧边栏', accelerator: 'Cmd+\\', click: command('toggle-sidebar') },
         { type: 'separator' },
         { role: 'resetZoom', label: '实际大小' },

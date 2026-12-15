@@ -270,7 +270,13 @@ export function registerIpc({ store, manager, ai, conversations, mcp, imports, i
           ? { type: 'separator' }
           : it.role
             ? { role: it.role, label: it.label, enabled: it.enabled !== false }
-            : { label: it.label, enabled: it.enabled !== false, accelerator: it.accelerator, click: () => (chosen = it.id ?? null) }
+            : {
+                label: it.label,
+                enabled: it.enabled !== false,
+                accelerator: it.accelerator,
+                ...(typeof it.checked === 'boolean' ? { type: 'checkbox' as const, checked: it.checked } : {}),
+                click: () => (chosen = it.id ?? null)
+              }
       )
       const menu = Menu.buildFromTemplate(template)
       menu.popup({ window: focusedWindow(), callback: () => setTimeout(() => resolve(chosen), 0) })

@@ -2616,3 +2616,32 @@ body.dragging,
 body.dragging * {
   user-select: none !important;
 }
+
+/* ---------- AI 助手停靠位置 ---------- */
+
+.ai-dock {
+  display: flex;
+  flex-shrink: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.workspace.dock-bottom {
+  flex-direction: column;
+}
+.workspace.dock-bottom > .center {
+  min-height: 0;
+}
+.workspace.dock-left > .ai-dock {
+  order: -2;
+}
+.workspace.dock-left > .ai-splitter {
+  order: -1;
+}
+.workspace.dock-left .ai-panel {
+  border-left: none;
+  border-right: 1px solid var(--border);
+}
+.workspace.dock-bottom .ai-panel {
+  border-left: none;
+  border-top: 1px solid var(--border);
+}

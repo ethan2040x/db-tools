@@ -3,7 +3,7 @@ import { FileCode2, GitCompareArrows, PanelLeft, Plus, Settings, Sparkles, Table
 import { api } from './lib/api'
 import { commands, errMsg, onToasts, toast, type Toast } from './lib/util'
 import { ENV_LABEL, connectionColor } from '@shared/types'
-import { useApp, type Tab } from './store'
+import { AI_DOCK_LABEL, useApp, type Tab } from './store'
 import { useChat } from './chat'
 import { Sidebar } from './components/Sidebar'
 import { AiPanel } from './components/AiPanel'
@@ -23,19 +23,31 @@ function readStoredSize(key: string | undefined, fallback: number): number {
   return Number.isFinite(v) && v > 0 ? v : fallback
 }
 
-/**
- * 拖拽调整宽度。max 可以是函数（按当前布局动态计算上限）；传了 storageKey 时记住上次的宽度。
- */
-function useDrag(initial: number, min: number, max: number | (() => number), direction: 1 | -1, storageKey?: string) {
+interface DragOptions {
+  initial: number
+  min: number
+  /** 上限；可以是函数（按当前布局动态计算） */
+  max: number | (() => number)
+  /** 鼠标往右（或往下）移动时尺寸变大为 1，变小为 -1 */
+  direction: 1 | -1
+  /** 横向（宽度）或纵向（高度） */
+  axis?: 'x' | 'y'
+  /** 传了就把尺寸记在 localStorage */
+  storageKey?: string
+}
+
+/** 拖拽分隔条调整尺寸；start 可以临时指定方向（例如面板换到另一侧时） */
+function useDrag({ initial, min, max, direction, axis = 'x', storageKey }: DragOptions) {
   const [size, setSize] = useState(() => readStoredSize(storageKey, initial))
-  const start = (e: ReactMouseEvent) => {
+  const start = (e: ReactMouseEvent, dir: 1 | -1 = direction) => {
     e.preventDefault()
-    const startX = e.clientX
+    const pos = (ev: { clientX: number; clientY: number }) => (axis === 'x' ? ev.clientX : ev.clientY)
+    const startPos = pos(e)
     const startSize = size
     const limit = typeof max === 'function' ? max() : max
     let last = startSize
     const move = (ev: MouseEvent) => {
-      last = Math.max(min, Math.min(Math.max(min, limit), startSize + direction * (ev.clientX - startX)))
+      last = Math.max(min, Math.min(Math.max(min, limit), startSize + dir * (pos(ev) - startPos)))
       setSize(last)
     }
     const up = () => {
@@ -45,8 +57,8 @@ function useDrag(initial: number, min: number, max: number | (() => number), dir
       document.body.classList.remove('dragging')
       if (storageKey) localStorage.setItem(storageKey, String(Math.round(last)))
     }
-    document.body.style.cursor = 'col-resize'
-    // 拖动时禁止选中文字，也避免 iframe / 编辑器吞掉鼠标事件
+    document.body.style.cursor = axis === 'x' ? 'col-resize' : 'row-resize'
+    // 拖动时禁止选中文字
     document.body.classList.add('dragging')
     window.addEventListener('mousemove', move)
     window.addEventListener('mouseup', up)
@@ -110,6 +122,7 @@ function TabBar() {
 }
 
 function Welcome() {
+  const aiDock = useApp((s) => s.aiDock)
   const connections = useApp((s) => s.connections)
   const openConnectionDialog = useApp((s) => s.openConnectionDialog)
   const openQuery = useApp((s) => s.openQuery)
@@ -137,7 +150,7 @@ function Welcome() {
           <span className="card-title">
             <MessageSquareText size={15} color="var(--ai)" /> 问数据
           </span>
-          <span className="card-desc">在右侧 AI 助手直接提问，AI 会查询数据库并给出结论和 SQL。</span>
+          <span className="card-desc">在{AI_DOCK_LABEL[aiDock]} AI 助手直接提问，AI 会查询数据库并给出结论和 SQL。</span>
         </button>
       </div>
       <div className="shortcut-list">
@@ -179,10 +192,25 @@ export function App() {
   const activeTabId = useApp((s) => s.activeTabId)
   const sidebarOpen = useApp((s) => s.sidebarOpen)
   const aiOpen = useApp((s) => s.aiOpen)
-  const [sidebarW, startSidebarDrag] = useDrag(264, 180, 480, 1)
+  const aiDock = useApp((s) => s.aiDock)
+  const [sidebarW, startSidebarDrag] = useDrag({ initial: 264, min: 180, max: 480, direction: 1 })
   const workspaceRef = useRef<HTMLDivElement>(null)
-  // AI 助手面板宽度不设固定上限：最多可以拉到占满整个工作区（左侧编辑区可被压到 0）
-  const [aiW, startAiDrag, resetAiW] = useDrag(400, 280, () => (workspaceRef.current?.clientWidth ?? window.innerWidth) - 5, -1, 'ui.aiPanelWidth')
+  // AI 助手面板尺寸不设固定上限：最多可以拉到占满整个工作区（编辑区可被压到 0）。左右两侧共用宽度，底部单独记高度
+  const [aiW, startAiDrag, resetAiW] = useDrag({
+    initial: 400,
+    min: 280,
+    max: () => (workspaceRef.current?.clientWidth ?? window.innerWidth) - 5,
+    direction: -1,
+    storageKey: 'ui.aiPanelWidth'
+  })
+  const [aiH, startAiDragH, resetAiH] = useDrag({
+    initial: 320,
+    min: 160,
+    max: () => (workspaceRef.current?.clientHeight ?? window.innerHeight) - 5,
+    direction: -1,
+    axis: 'y',
+    storageKey: 'ui.aiPanelHeight'
+  })
 
   useEffect(() => {
     useApp
@@ -207,6 +235,12 @@ export function App() {
           return s.setSettingsOpen(true)
         case 'toggle-ai':
           return s.toggleAi()
+        case 'ai-dock-right':
+          return s.setAiDock('right')
+        case 'ai-dock-bottom':
+          return s.setAiDock('bottom')
+        case 'ai-dock-left':
+          return s.setAiDock('left')
         case 'toggle-sidebar':
           return s.toggleSidebar()
         case 'close-tab':
@@ -263,7 +297,7 @@ export function App() {
             <Settings size={16} />
           </button>
         </div>
-        <div className="workspace" ref={workspaceRef}>
+        <div className={`workspace dock-${aiDock}`} ref={workspaceRef}>
           <div className="center">
             {tabs.length > 0 && <TabBar />}
             {tabs.length === 0 && <Welcome />}
@@ -277,9 +311,15 @@ export function App() {
             ))}
           </div>
           {aiOpen && (
+            // 三种停靠位置用同一棵元素树（左侧靠 CSS order、底部靠 flex-direction），切换时 AI 面板不重新挂载，输入框内容不丢
             <>
-              <div className="splitter-v" onMouseDown={startAiDrag} onDoubleClick={resetAiW} title="拖动调整宽度，双击恢复默认" />
-              <div style={{ width: aiW, minWidth: 280, display: 'flex', flexShrink: 1 }}>
+              <div
+                className={aiDock === 'bottom' ? 'splitter-h ai-splitter' : 'splitter-v ai-splitter'}
+                onMouseDown={(e) => (aiDock === 'bottom' ? startAiDragH(e) : startAiDrag(e, aiDock === 'left' ? 1 : -1))}
+                onDoubleClick={aiDock === 'bottom' ? resetAiH : resetAiW}
+                title={`拖动调整${aiDock === 'bottom' ? '高度' : '宽度'}，双击恢复默认`}
+              />
+              <div className="ai-dock" style={aiDock === 'bottom' ? { height: aiH, minHeight: 160 } : { width: aiW, minWidth: 280 }}>
                 <AiPanel />
               </div>
             </>
