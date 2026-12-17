@@ -240,6 +240,20 @@ export interface ConnectionImportResult {
   skipped: Array<{ name: string; reason: string }>
 }
 
+// ---------------- 批量导出连接（YAML，可直接用「导入连接」导入） ----------------
+
+export interface ConnectionExportRequest {
+  /** 要导出的连接 id；按侧边栏里的顺序写出 */
+  ids: string[]
+  /** 是否把密码以明文写入文件 */
+  includePasswords: boolean
+}
+
+export interface ConnectionExportResult {
+  path: string
+  count: number
+}
+
 /** 发给渲染进程的连接信息（不含密码）。 */
 export interface ConnectionInfo {
   id: string

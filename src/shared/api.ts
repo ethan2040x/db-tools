@@ -30,6 +30,8 @@ import type {
   ConnectionImportPreview,
   ConnectionImportRequest,
   ConnectionImportResult,
+  ConnectionExportRequest,
+  ConnectionExportResult,
   SchemaLoadProgress,
   SchemaLoadRequest,
   SchemaLoadResult,
@@ -64,6 +66,8 @@ export interface DbToolsApi {
     importDiscard(token: string): Promise<void>
     /** 保存一份 YAML 模板；取消返回 null */
     saveImportTemplate(): Promise<string | null>
+    /** 把选中的连接导出为 YAML 文件（格式与导入相同）；取消保存返回 null */
+    exportToFile(req: ConnectionExportRequest): Promise<ConnectionExportResult | null>
   }
   db: {
     databases(connectionId: string): Promise<string[]>

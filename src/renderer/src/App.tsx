@@ -10,6 +10,7 @@ import { AiPanel } from './components/AiPanel'
 import { FindBar } from './components/FindBar'
 import { ConnectionDialog } from './components/ConnectionDialog'
 import { ConnectionImportDialog } from './components/ConnectionImportDialog'
+import { ConnectionExportDialog } from './components/ConnectionExportDialog'
 import { SettingsDialog } from './components/SettingsDialog'
 import { ImportDialog } from './components/ImportDialog'
 import { TestDataDialog } from './components/TestDataDialog'
@@ -230,6 +231,8 @@ export function App() {
           return s.openConnectionDialog()
         case 'import-connections':
           return s.setConnectionImportOpen(true)
+        case 'export-connections':
+          return s.openConnectionExport()
         case 'new-query':
           return void s.openQuery()
         case 'settings':
@@ -329,6 +332,7 @@ export function App() {
       </div>
       <ConnectionDialog />
       <ConnectionImportDialog />
+      <ConnectionExportDialog />
       <SettingsDialog />
       <ImportDialog />
       <TestDataDialog />

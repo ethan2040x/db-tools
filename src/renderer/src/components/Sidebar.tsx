@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { ChevronDown, ChevronRight, Database, Eye, Folder, FolderOpen, GitCompareArrows, Import, Layers, Loader2, Plus, Search, Server, Table2 } from 'lucide-react'
+import { ChevronDown, ChevronRight, Database, Eye, FileOutput, Folder, FolderOpen, GitCompareArrows, Import, Layers, Loader2, Plus, Search, Server, Table2 } from 'lucide-react'
 import type { ConnectionInfo, DbObject, ObjectType } from '@shared/types'
 import { DB_TYPE_LABEL, ENV_LABEL, SINGLE_DB_NAME, connectionColor, effectiveDbType, isSingleDatabase, sqlDialect } from '@shared/types'
 import { api } from '../lib/api'
@@ -376,6 +376,7 @@ function ConnectionNode({ conn, filter }: { conn: ConnectionInfo; filter: string
       { type: 'separator' },
       { id: 'edit', label: '编辑连接…' },
       { id: 'duplicate', label: '复制连接' },
+      { id: 'export', label: '导出连接…' },
       { id: 'delete', label: '删除连接…' }
     ])
     switch (choice) {
@@ -402,6 +403,9 @@ function ConnectionNode({ conn, filter }: { conn: ConnectionInfo; filter: string
         openConnectionDialog({ ...conn, id: '', name: `${conn.name} 副本`, hasPassword: false })
         break
       }
+      case 'export':
+        useApp.getState().openConnectionExport([conn.id])
+        break
       case 'delete': {
         const ok = await api.ui.confirm({ message: `删除连接「${conn.name}」？`, detail: '只删除保存的连接配置，不会影响数据库本身。', okLabel: '删除', danger: true })
         if (ok) {
@@ -466,6 +470,14 @@ export function Sidebar() {
         </button>
         <button className="icon-btn conn-import-btn" title="导入连接：从 YAML 文件批量导入，或从 Navicat 迁移" onClick={() => setConnectionImportOpen(true)}>
           <Import size={16} />
+        </button>
+        <button
+          className="icon-btn conn-export-btn"
+          title="导出连接：写成 YAML 文件，可在另一台机器上用「导入连接」导入"
+          disabled={connections.length === 0}
+          onClick={() => useApp.getState().openConnectionExport()}
+        >
+          <FileOutput size={16} />
         </button>
         <button
           className="icon-btn"

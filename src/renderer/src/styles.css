@@ -2571,6 +2571,22 @@ button {
 .warn-text {
   color: var(--warning);
 }
+.conn-export-modal {
+  width: 880px;
+}
+.conn-export-secret {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.conn-export-note {
+  font-size: 12px;
+  line-height: 1.55;
+}
+.conn-export-note svg {
+  transform: translateY(1px);
+}
 
 /* ---------- 设置：Agent 上下文 ---------- */
 

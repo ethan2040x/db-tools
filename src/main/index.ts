@@ -64,6 +64,7 @@ function buildMenu(): void {
       submenu: [
         { label: '新建连接…', accelerator: 'Cmd+N', click: command('new-connection') },
         { label: '导入连接…', click: command('import-connections') },
+        { label: '导出连接…', click: command('export-connections') },
         { label: '新建查询', accelerator: 'Cmd+T', click: command('new-query') },
         { type: 'separator' },
         { label: '打开 SQL 文件…', accelerator: 'Cmd+O', click: command('open-sql') },

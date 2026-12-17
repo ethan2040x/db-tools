@@ -29,7 +29,8 @@ const api: DbToolsApi = {
     importChoose: () => call('connections:importChoose'),
     importApply: (req) => call('connections:importApply', req),
     importDiscard: (token) => call('connections:importDiscard', token),
-    saveImportTemplate: () => call('connections:saveImportTemplate')
+    saveImportTemplate: () => call('connections:saveImportTemplate'),
+    exportToFile: (req) => call('connections:export', req)
   },
   db: {
     databases: (id) => call('db:databases', id),

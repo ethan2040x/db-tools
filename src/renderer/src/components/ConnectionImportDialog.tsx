@@ -110,7 +110,7 @@ export function ConnectionImportDialog() {
                     <FileCode2 size={15} /> YAML 文件
                   </div>
                   <div className="muted conn-import-desc">
-                    在一个 YAML 文件里批量写好连接（类型、地址、账号、库、环境、SSH 跳板机等），一次导入。可以用 <span className="mono">defaults:</span> 给所有连接设置默认值。
+                    在一个 YAML 文件里批量写好连接（类型、地址、账号、库、环境、SSH 跳板机等），一次导入。可以用 <span className="mono">defaults:</span> 给所有连接设置默认值。「导出连接」得到的文件也可以直接在这里导入。
                   </div>
                   <button className="btn ghost conn-import-template" onClick={() => void saveTemplate()}>
                     <FileDown size={13} /> 保存模板…

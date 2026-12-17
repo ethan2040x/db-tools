@@ -1,5 +1,5 @@
 import { BrowserWindow, ClipboardItem, Menu, clipboard, dialog, ipcMain, nativeImage, nativeTheme, type MenuItemConstructorOptions } from 'electron'
-import { readFile, stat, writeFile } from 'node:fs/promises'
+import { chmod, readFile, stat, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
 import type {
@@ -8,6 +8,8 @@ import type {
   ApplyChangesRequest,
   ConnectionImportPreview,
   ConnectionImportRequest,
+  ConnectionExportRequest,
+  ConnectionExportResult,
   ConnectionInput,
   ConversationSaveInput,
   ExecuteRequest,
@@ -44,6 +46,7 @@ import {
   toPreviewItems,
   type ImportCandidate
 } from './connImport'
+import { connectionsToYaml, defaultExportFileName } from './connExport'
 
 interface Deps {
   store: AppStore
@@ -132,6 +135,26 @@ export function registerIpc({ store, manager, ai, conversations, mcp, imports, i
     if (r.canceled || !r.filePath) return null
     await writeFile(r.filePath, CONNECTIONS_YAML_TEMPLATE, 'utf8')
     return r.filePath
+  })
+  // 批量导出连接：界面只给 id 和是否含密码，密码明文只在主进程里读出并写进用户选的文件
+  handle('connections:export', async (req: ConnectionExportRequest): Promise<ConnectionExportResult | null> => {
+    const ids = new Set(Array.isArray(req?.ids) ? req.ids.filter((i) => typeof i === 'string') : [])
+    const includePasswords = req?.includePasswords === true
+    const configs = store
+      .listConnections()
+      .filter((c) => ids.has(c.id))
+      .map((c) => store.getConnectionConfig(c.id))
+    if (configs.length === 0) throw new Error('没有选择要导出的连接')
+    const r = await dialog.showSaveDialog(focusedWindow()!, {
+      title: `导出 ${configs.length} 个连接`,
+      defaultPath: defaultExportFileName(),
+      filters: [{ name: 'YAML', extensions: ['yaml', 'yml'] }]
+    })
+    if (r.canceled || !r.filePath) return null
+    // 只有本人可读写；覆盖已有文件时 writeFile 的 mode 不生效，再 chmod 一次
+    await writeFile(r.filePath, connectionsToYaml(configs, { includePasswords }), { encoding: 'utf8', mode: 0o600 })
+    await chmod(r.filePath, 0o600).catch(() => undefined)
+    return { path: r.filePath, count: configs.length }
   })
   handle('connections:trustHostKey', (host: string, port: number | undefined, fingerprint: string) => {
     if (!host?.trim() || !/^SHA256:[A-Za-z0-9+/]+$/.test(fingerprint)) throw new Error('主机或指纹格式不正确')
